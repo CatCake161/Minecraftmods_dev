@@ -1,5 +1,6 @@
 package com.example.cinema.client.media.audio.rir;
 
+import com.example.cinema.client.media.audio.AcousticScale;
 import com.example.cinema.client.media.audio.acousticfir.MaterialReflectionFilter;
 import com.example.cinema.client.media.audio.acoustics.geometry.AcousticVoxelGrid;
 import com.example.cinema.client.media.audio.acoustics.room.AcousticMaterial;
@@ -23,9 +24,14 @@ import java.util.List;
 public final class CudaSpecularPath implements AutoCloseable {
 	private CudaSpecularSolver solver;
 
-	/** True when the CUDA driver and the embedded PTX are usable. */
+	/** True when the opt-in switch is on and the CUDA path is usable. */
 	public static boolean available() {
-		return CudaSpecularSolver.available();
+		CudaSpecularSolver candidate = CudaSpecularSolver.createIfEnabled();
+		if (candidate == null) {
+			return false;
+		}
+		candidate.close();
+		return true;
 	}
 
 	/**
@@ -47,10 +53,10 @@ public final class CudaSpecularPath implements AutoCloseable {
 			return List.of();
 		}
 		if (solver == null) {
-			if (!CudaSpecularSolver.available()) {
+			solver = CudaSpecularSolver.createIfEnabled();
+			if (solver == null) {
 				return List.of();
 			}
-			solver = new CudaSpecularSolver();
 		}
 		List<CudaSpecularSolver.Plane> planes = new ArrayList<>(surfaces.size());
 		for (AcousticSurface surface : surfaces) {
@@ -82,8 +88,8 @@ public final class CudaSpecularPath implements AutoCloseable {
 				tap.sequence());
 			MaterialReflectionFilter filter = MaterialReflectionFilter.of(
 				material, CinemaAudioEngine.SAMPLE_RATE);
-			double pathMeters = Math.abs(tap.delaySeconds())
-				* CudaSpecularSolver.SPEED_OF_SOUND;
+			double pathMeters = pathMeters(tap, speakers, listener,
+				CudaSpecularSolver.SPEED_OF_SOUND);
 			double damping = Math.max(2_000.0,
 				12_000.0 - 150.0 * pathMeters);
 			float[] bands = com.example.cinema.client.media.audio.dsp
@@ -123,8 +129,9 @@ public final class CudaSpecularPath implements AutoCloseable {
 		if (index >= 0) {
 			return index;
 		}
-		Vec3 center = surface.center();
-		return materialIndexAt(grid, center.x, center.y, center.z);
+		Vec3 solidSide = surface.center().subtract(
+			surface.normalVector().scale(0.5));
+		return materialIndexAt(grid, solidSide.x, solidSide.y, solidSide.z);
 	}
 
 	private static int materialIndexAt(AcousticVoxelGrid grid,
@@ -132,12 +139,7 @@ public final class CudaSpecularPath implements AutoCloseable {
 		int ix = (int) Math.floor(x - grid.originX);
 		int iy = (int) Math.floor(y - grid.originY);
 		int iz = (int) Math.floor(z - grid.originZ);
-		if (ix < 0 || iy < 0 || iz < 0 || ix >= grid.sizeX
-			|| iy >= grid.sizeY || iz >= grid.sizeZ) {
-			return 0;
-		}
-		int index = (iy * grid.sizeZ + iz) * grid.sizeX + ix;
-		int material = grid.materialId[index];
+		int material = grid.materialIdAt(ix, iy, iz);
 		return material >= 0 && material < grid.materials.size()
 			? material : 0;
 	}
@@ -147,18 +149,43 @@ public final class CudaSpecularPath implements AutoCloseable {
 											   AcousticVoxelGrid grid,
 											   int sequence) {
 		int[] sequencePlanes = solver.sequencePlanes(sequence);
-		for (int i = sequencePlanes.length - 1; i >= 0; i--) {
-			int plane = sequencePlanes[i];
-			if (plane < 0 || plane >= planes.size()) {
+		List<AcousticMaterial> materials = new ArrayList<>();
+		for (int planeIndex : sequencePlanes) {
+			if (planeIndex < 0 || planeIndex >= planes.size()) {
 				continue;
 			}
-			int material = planes.get(plane).materialIndex();
+			int material = planes.get(planeIndex).materialIndex();
 			if (grid.materials != null && material >= 0
 				&& material < grid.materials.size()) {
-				return grid.materials.get(material);
+				materials.add(grid.materials.get(material));
 			}
 		}
-		return AcousticMaterials.defaultMaterial();
+		if (materials.isEmpty()) {
+			return AcousticMaterials.defaultMaterial();
+		}
+		return com.example.cinema.client.media.audio.acoustics.path
+			.AcousticScattering.specularMaterial("specular-path", materials);
+	}
+
+	/**
+	 * The kernel stores the delay relative to the direct sound. Recover the
+	 * full path length from the first speaker on the tap's channel.
+	 */
+	private static double pathMeters(CudaSpecularSolver.Tap tap,
+									 List<CudaSpecularSolver.Speaker> speakers,
+									 Vec3 listener, float speedOfSound) {
+		CudaSpecularSolver.Speaker speaker = null;
+		for (CudaSpecularSolver.Speaker candidate : speakers) {
+			if (candidate.channel() == tap.channel()) {
+				speaker = candidate;
+				break;
+			}
+		}
+		double directMeters = speaker == null ? 0.0
+			: AcousticScale.blocksToMeters(listener.distanceTo(
+				new Vec3(speaker.x(), speaker.y(), speaker.z())));
+		return directMeters
+			+ Math.abs(tap.delaySeconds()) * speedOfSound;
 	}
 
 	@Override

@@ -1420,11 +1420,12 @@ public final class AvReceiverPlayback {
 				latePathRequests[sourceIndex] = new LatePathRequest(speaker,
 					channel, planes, center);
 			}
-			if (!gpuSpecularActive) {
-				taps.addAll(ImageSourceSolver.solve(planes, channel, sourceKey,
-					pointOf(center), pointOf(listener), probe, previousKeys,
-					reflectionLimit.maxDelaySeconds(1), scatteringEnabled));
-			}
+			// First order stays on the exact CPU image solver. GPU specular
+			// currently emits orders 2-3 only, so replacing this call with
+			// GPU output silently removed all first-order reflections.
+			taps.addAll(ImageSourceSolver.solve(planes, channel, sourceKey,
+				pointOf(center), pointOf(listener), probe, previousKeys,
+				reflectionLimit.maxDelaySeconds(1), scatteringEnabled));
 			if (immediateOrder2 && !gpuSpecularActive) {
 				ImageSourcePathSolver.SolveStats pathStats =
 					ImageSourcePathSolver.solveWithStats(planes, channel, sourceKey,
@@ -1535,9 +1536,7 @@ public final class AvReceiverPlayback {
 				materialFilter, 1, null));
 		}
 		reflectionFilters.keySet().retainAll(currentKeys);
-		earlySpecularTaps = gpuSpecularActive
-			? gpuSpecular.stream().filter(tap -> tap.order() == 1).toList()
-			: List.copyOf(earlyTaps);
+		earlySpecularTaps = List.copyOf(earlyTaps);
 		// The unified RIR consumes the exact specular taps directly; the
 		// per-source ReflectionSource list remains only as a pre-bake fallback.
 		// A 1.5 s matrix is expensive, so publish early-tap changes at the same

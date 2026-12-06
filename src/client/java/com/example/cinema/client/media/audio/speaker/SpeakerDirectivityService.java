@@ -24,7 +24,7 @@ public final class SpeakerDirectivityService {
 		} else {
 			Vec3 direction = new Vec3(toListener.x, 0.0, toListener.z)
 				.scale(1.0 / horizontalDistance);
-			Vec3 right = new Vec3(0.0, 1.0, 0.0).cross(forward);
+			Vec3 right = forward.cross(new Vec3(0.0, 1.0, 0.0));
 			if (right.lengthSqr() < 1.0e-9) {
 				right = new Vec3(1.0, 0.0, 0.0);
 			} else {

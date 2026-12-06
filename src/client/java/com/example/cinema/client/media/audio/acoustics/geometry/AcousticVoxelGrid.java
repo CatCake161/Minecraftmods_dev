@@ -64,6 +64,21 @@ public final class AcousticVoxelGrid {
 		return sizeX * sizeY * sizeZ;
 	}
 
+	/** Flat array index for a local cell, or {@code -1} when out of bounds. */
+	public int cellIndex(int x, int y, int z) {
+		if (x < 0 || y < 0 || z < 0 || x >= sizeX || y >= sizeY
+			|| z >= sizeZ) {
+			return -1;
+		}
+		return (z * sizeY + y) * sizeX + x;
+	}
+
+	/** Material id at a local cell, or {@code -1} for air/out of bounds. */
+	public int materialIdAt(int x, int y, int z) {
+		int index = cellIndex(x, y, z);
+		return index < 0 ? -1 : materialId[index];
+	}
+
 	/** Builds a grid from precomputed arrays (tests and synthetic rooms). */
 	public static AcousticVoxelGrid of(byte[] solid, float[] reflect,
 									   float[] scatter, float[] high,

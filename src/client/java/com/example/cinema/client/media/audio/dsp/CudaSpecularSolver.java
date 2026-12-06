@@ -144,6 +144,7 @@ public final class CudaSpecularSolver implements AutoCloseable {
 	private boolean truncated;
 	private String truncationWarning;
 	private long uploadedRoomVersion = Long.MIN_VALUE;
+	private long uploadedFingerprint;
 	private boolean uploaded;
 	private boolean warned;
 
@@ -219,9 +220,11 @@ public final class CudaSpecularSolver implements AutoCloseable {
 			|| speakers.isEmpty()) {
 			return false;
 		}
+		long fingerprint = fingerprint(planes, materials, speakers);
 		if (uploaded && roomVersion == uploadedRoomVersion
 			&& planeCount == planes.size()
-			&& speakerCount == speakers.size()) {
+			&& speakerCount == speakers.size()
+			&& fingerprint == uploadedFingerprint) {
 			return true;
 		}
 		Catalog catalog = buildCatalog(planes.size(), sequenceLimit,
@@ -249,6 +252,7 @@ public final class CudaSpecularSolver implements AutoCloseable {
 			truncated = catalog.truncated;
 			truncationWarning = catalog.warning;
 			uploadedRoomVersion = roomVersion;
+			uploadedFingerprint = fingerprint;
 			uploaded = true;
 			if (truncated) {
 				CinemaLog.warn(CinemaLog.AUDIO, "{}", truncationWarning);
@@ -840,6 +844,38 @@ public final class CudaSpecularSolver implements AutoCloseable {
 	 * always a whole-order prefix. That lets a solve for a lower max order
 	 * launch only the prefix without rebuilding the catalog.
 	 */
+	private static long fingerprint(List<Plane> planes,
+									List<AcousticMaterial> materials,
+									List<Speaker> speakers) {
+		long hash = 1125899906842597L;
+		for (Plane plane : planes) {
+			hash = 31L * hash + Float.floatToIntBits(plane.nx());
+			hash = 31L * hash + Float.floatToIntBits(plane.ny());
+			hash = 31L * hash + Float.floatToIntBits(plane.nz());
+			hash = 31L * hash + Float.floatToIntBits(plane.d());
+			hash = 31L * hash + Float.floatToIntBits(plane.minU());
+			hash = 31L * hash + Float.floatToIntBits(plane.maxU());
+			hash = 31L * hash + Float.floatToIntBits(plane.minV());
+			hash = 31L * hash + Float.floatToIntBits(plane.maxV());
+			hash = 31L * hash + plane.materialIndex();
+		}
+		if (materials != null) {
+			for (AcousticMaterial material : materials) {
+				if (material != null) {
+					hash = 31L * hash + material.name().hashCode();
+				}
+			}
+		}
+		for (Speaker speaker : speakers) {
+			hash = 31L * hash + Float.floatToIntBits(speaker.x());
+			hash = 31L * hash + Float.floatToIntBits(speaker.y());
+			hash = 31L * hash + Float.floatToIntBits(speaker.z());
+			hash = 31L * hash + speaker.channel();
+			hash = 31L * hash + Float.floatToIntBits(speaker.gain());
+		}
+		return hash;
+	}
+
 	private static Catalog buildCatalog(int planeCount, int limit,
 										int maxOrder) {
 		int capacity = Math.max(1, limit);

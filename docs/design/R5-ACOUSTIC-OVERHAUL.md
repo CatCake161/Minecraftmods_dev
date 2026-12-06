@@ -103,6 +103,20 @@ Known limits at this checkpoint:
 
 ## 5. Specular, diffraction, directivity
 
+P0 specular fixes landed on 2026-12-06:
+- `CudaSpecularPath` now respects the `cinema.audio.cudaSpecular` opt-in;
+- CPU first-order image-source reflections are always published; GPU only
+  supplies orders 2-3;
+- voxel material lookup uses the `(z*sizeY + y)*sizeX + x` layout and samples
+  the solid side of the plane;
+- path length is direct distance + relative delay, and all bounce materials
+  are aggregated with `AcousticScattering.specularMaterial`;
+- the upload cache keys on a plane/material/speaker fingerprint.
+- horizontal directivity sign is fixed and covered by a test.
+
+Remaining specular work: per-speaker tap identity/timing, directivity on GPU
+and RT NEE, A/B switch propagation, tap caps, wall validation, stale docs.
+
 - Specular: validate box/image-source parity, remove double distance gain,
   keep order 1-3 CUDA but reject paths through open interfaces incorrectly.
 - Diffraction: start with a documented edge-diffraction model (BTMS/UTD
@@ -128,3 +142,5 @@ Known limits at this checkpoint:
 | 2026-12-06 | `c883ab4` | checkpoint | preserved pre-overhaul state |
 | 2026-12-06 | pending | multibox plan | 2-box synthetic L-shape cover + partial interface test |
 | 2026-12-06 | pending | GPU multibox | 2-box vs single-box `corr=0.951` at 4 kHz test rate |
+| 2026-12-06 | pending | specular P0 | opt-in gate, CPU order-1 restored, voxel material index, full path length, speaker fingerprint |
+| 2026-12-06 | pending | directivity | fixed horizontal sign, added right/left regression test |
