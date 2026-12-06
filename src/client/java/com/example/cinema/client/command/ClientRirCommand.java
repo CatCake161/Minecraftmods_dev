@@ -8,6 +8,9 @@ import com.example.cinema.client.media.audio.ir.LoopbackIrEngine;
 import com.example.cinema.client.media.audio.playback.CinemaAudioEngine;
 import com.example.cinema.client.media.audio.acoustics.scene.AcousticScene;
 import com.example.cinema.client.media.audio.acoustics.scene.RoomAcousticSnapshot;
+import com.example.cinema.client.media.audio.rir.ArdBoxPlan;
+import com.example.cinema.client.media.audio.rir.ArdBoxSceneBuilder;
+import com.example.cinema.client.media.audio.rir.ArdMultiBoxWaveRirSolver;
 import com.example.cinema.client.media.audio.rir.ArdWaveRirSolver;
 import com.example.cinema.client.media.audio.rir.LowRirDebugStore;
 import com.example.cinema.client.media.audio.rir.LowRirSet;
@@ -262,19 +265,38 @@ public final class ClientRirCommand {
 				"cinema_rir low ard: no room/speakers"));
 			return 0;
 		}
+		ArdBoxPlan plan = ArdBoxSceneBuilder.build(
+			Minecraft.getInstance().level, scene.room(),
+			scene.listener().eye(), ArdWaveRirSolver.DEFAULT_FC_HZ);
+		int boxCount = plan == null ? 1 : plan.boxCount();
 		RirRequest request = new RirRequest(null, scene,
 			ArdWaveRirSolver.DEFAULT_FC_HZ, 5.0,
 			CinemaAudioEngine.SAMPLE_RATE, scene.version(), 0L,
 			new RirOptions(RirOptions.ENGINE_ARD, 0, false));
 		source.sendFeedback(Component.literal(String.format(Locale.ROOT,
 			"cinema_rir low ard: solving %d sources (ARD fc %.0f Hz, "
-				+ "crossover %.0f Hz) in background...",
-			sources.size(), ArdWaveRirSolver.DEFAULT_FC_HZ,
+				+ "%d box(es), crossover %.0f Hz) in background...",
+			sources.size(), ArdWaveRirSolver.DEFAULT_FC_HZ, boxCount,
 			CinemaAudioEngine.R3_CROSSOVER_HZ)));
 		Thread worker = new Thread(() -> {
 			try {
-				List<SpatialRir> rirs = new ArdWaveRirSolver(sources.get(0))
-					.solveAll(request, sources);
+				List<SpatialRir> rirs;
+				if (plan != null && plan.boxCount() > 1) {
+					try {
+						rirs = ArdMultiBoxWaveRirSolver.solveAll(plan, scene,
+							sources, 5.0);
+					} catch (Throwable multiBoxFailure) {
+						CinemaLog.warn(CinemaLog.AUDIO,
+							"cinema_rir low ard multi-box failed, "
+								+ "falling back to single box: {}",
+							multiBoxFailure.toString());
+						rirs = new ArdWaveRirSolver(sources.get(0))
+							.solveAll(request, sources);
+					}
+				} else {
+					rirs = new ArdWaveRirSolver(sources.get(0))
+						.solveAll(request, sources);
+				}
 				LowRirSet set = LowRirSet.of(rirs);
 				Minecraft.getInstance().execute(() -> {
 					LowRirDebugStore.setSet(set);

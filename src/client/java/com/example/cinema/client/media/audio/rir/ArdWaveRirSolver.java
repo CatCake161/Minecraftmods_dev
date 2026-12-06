@@ -25,7 +25,8 @@ import java.util.List;
  */
 public final class ArdWaveRirSolver implements WaveRirSolver {
 	private static final double SOUND_SPEED = 343.0;
-	private static final double PPW = 2.5;
+	/** Solver cells per wavelength at {@code fc}; shared by the box planner. */
+	public static final double PPW = 2.5;
 	private static final double MIN_DECAY_SECONDS = 0.05;
 	/**
 	 * Default solver bandwidth. This is deliberately above the 521 Hz
@@ -34,7 +35,7 @@ public final class ArdWaveRirSolver implements WaveRirSolver {
 	 */
 	public static final double DEFAULT_FC_HZ = 700.0;
 	/** M0 native (un-normalised) FL RIR peak; the R3 low-path level reference. */
-	private static final float NATIVE_PEAK = 0.004063109f;
+	public static final float NATIVE_PEAK = 0.004063109f;
 
 	private final Vec3 sourceBlocks;
 

@@ -65,6 +65,30 @@ available as fallbacks until each replacement passes parity and in-game A/B.
   48 kHz because the band of interest ends at the LR4 521 Hz crossover; this
   is a documented approximation and must be A/B checked.
 
+### Current implementation (2026-12-06)
+
+- `ArdBoxDecomposer` greedily covers a connected air mask on block cells.
+- `ArdBoxSceneBuilder` flood-fills the listener-connected air, samples box
+  outer-wall materials, and builds a plan on a shared solver grid
+  (`subCells` per block).
+- `ArdBoxModel` ports the Python/CUDA single-box modal model with open
+  interface faces.
+- `ArdMultiBoxCudaSolver` runs the validated per-step GPU interface kernels
+  with dynamic shared memory; `ard_multibox.ptx` was rebuilt with the 13.4
+  compiler for the installed driver.
+- `ArdMultiBoxWaveRirSolver` solves the low set at 4 kHz, normalizes the set
+  to `NATIVE_PEAK`, and linearly resamples to 48 kHz for the R3 path.
+- `/cinema_rir low ard` uses multibox only when the plan has more than one
+  box; any failure falls back to the single-box ARD.
+- Synthetic two-box vs single-box parity: `corr=0.951`.
+
+Known limits at this checkpoint:
+- per-step host loop; performance is acceptable only as a background solve;
+- plan >2 boxes / y-z interfaces are implemented but not yet exercised in a
+  real room;
+- 4 kHz solve + linear resample must be A/B checked in game;
+- no plan dump yet.
+
 ## 4. CUDA RT room detection
 
 - Separate the ray box, connected-air fill, and RT voxel grid explicitly.
@@ -102,3 +126,5 @@ available as fallbacks until each replacement passes parity and in-game A/B.
 | Date | Commit | Subsystem | Result |
 | --- | --- | --- | --- |
 | 2026-12-06 | `c883ab4` | checkpoint | preserved pre-overhaul state |
+| 2026-12-06 | pending | multibox plan | 2-box synthetic L-shape cover + partial interface test |
+| 2026-12-06 | pending | GPU multibox | 2-box vs single-box `corr=0.951` at 4 kHz test rate |

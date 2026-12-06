@@ -12,9 +12,6 @@
 // Build with CUDA 13.4 (driver 617.42 supports PTX 9.4):
 //   nvcc -ptx -arch=sm_120 -I <cuda_crt>/include -o ard_multibox.ptx ard_multibox.cu
 
-#define MAX6 (6 * 24 * 32)
-#define MAX3 (3 * 40 * 28)
-
 __constant__ float C2[7] = {
 	2.0f / 180.0f, -27.0f / 180.0f, 270.0f / 180.0f, -490.0f / 180.0f,
 	270.0f / 180.0f, -27.0f / 180.0f, 2.0f / 180.0f
@@ -28,9 +25,11 @@ extern "C" __global__ void eval6(
 	float* __restrict__ out,
 	int nx, int ny, int nz,
 	int y0, int z0, int ny_sub, int nz_sub) {
-	__shared__ float s1[MAX6];
-	__shared__ float s2[MAX6];
-	int total = 6 * ny * nz;
+	extern __shared__ float shared[];
+	int size = 6 * ny * nz;
+	float* s1 = shared;
+	float* s2 = shared + size;
+	int total = size;
 	for (int idx = threadIdx.x; idx < total; idx += blockDim.x) {
 		int i = idx / (ny * nz);
 		int rem = idx % (ny * nz);
@@ -79,9 +78,11 @@ extern "C" __global__ void project(
 	float* __restrict__ v,           // nx * ny * nz
 	float dt, int xrow, int nx, int ny, int nz,
 	int y0, int z0, int ny_sub, int nz_sub) {
-	__shared__ float s1[MAX3];
-	__shared__ float s2[MAX3];
-	int total3 = 3 * ny * nz;
+	extern __shared__ float shared[];
+	int size = 3 * ny * nz;
+	float* s1 = shared;
+	float* s2 = shared + size;
+	int total3 = size;
 	for (int idx = threadIdx.x; idx < total3; idx += blockDim.x) {
 		int i = idx / (ny * nz);
 		int rem = idx % (ny * nz);
@@ -241,9 +242,10 @@ extern "C" __global__ void projectY(
 	float* __restrict__ v,
 	float dt, int xrow, int nx, int ny, int nz,
 	int x0, int z0, int nxs, int nzs) {
-	__shared__ float s1[MAX3];
-	__shared__ float s2[MAX3];
+	extern __shared__ float shared[];
 	int size = 3 * nx * nz;
+	float* s1 = shared;
+	float* s2 = shared + size;
 	for (int idx = threadIdx.x; idx < size; idx += blockDim.x) {
 		int i = idx / (nx * nz);
 		int rem = idx % (nx * nz);
@@ -346,9 +348,10 @@ extern "C" __global__ void projectZ(
 	float* __restrict__ v,
 	float dt, int xrow, int nx, int ny, int nz,
 	int x0, int y0, int nxs, int nys) {
-	__shared__ float s1[MAX3];
-	__shared__ float s2[MAX3];
+	extern __shared__ float shared[];
 	int size = 3 * nx * ny;
+	float* s1 = shared;
+	float* s2 = shared + size;
 	for (int idx = threadIdx.x; idx < size; idx += blockDim.x) {
 		int i = idx / (nx * ny);
 		int rem = idx % (nx * ny);

@@ -128,7 +128,7 @@ public final class ArdImpedanceModel {
 			return null;
 		}
 		WallModel model = fromWalls(room.impedanceWallFractions(), tables,
-			lengthX, lengthY, lengthZ);
+			lengthX, lengthY, lengthZ, false);
 		if (model != null) {
 			return model;
 		}
@@ -152,23 +152,43 @@ public final class ArdImpedanceModel {
 			areas[wall] = area;
 		}
 		return fromWalls(java.util.Arrays.asList(walls), tables,
-			lengthX, lengthY, lengthZ);
+			lengthX, lengthY, lengthZ, false);
+	}
+
+	/**
+	 * Builds a model for one multi-box subdomain. Empty faces are open
+	 * interfaces (zero wall admittance) rather than an error.
+	 */
+	public static WallModel forBox(java.util.List<Map<String, Double>> walls,
+								   double lengthX, double lengthY,
+								   double lengthZ) {
+		Map<String, double[][]> tables = tables();
+		if (tables.isEmpty() || walls == null || walls.size() != 6) {
+			return null;
+		}
+		return fromWalls(walls, tables, lengthX, lengthY, lengthZ, true);
 	}
 
 	private static WallModel fromWalls(java.util.List<Map<String, Double>> walls,
 									   Map<String, double[][]> tables,
 									   double lengthX, double lengthY,
-									   double lengthZ) {
+									   double lengthZ, boolean allowOpen) {
 		if (walls.size() != 6) {
 			return null;
 		}
 		@SuppressWarnings("unchecked")
 		Map<String, Double>[] copy = new Map[6];
+		boolean any = false;
 		for (int wall = 0; wall < 6; wall++) {
 			Map<String, Double> fractions = walls.get(wall);
 			if (fractions == null || fractions.isEmpty()) {
-				return null;
+				if (!allowOpen) {
+					return null;
+				}
+				copy[wall] = Map.of();
+				continue;
 			}
+			any = true;
 			for (String name : fractions.keySet()) {
 				if (!tables.containsKey(name)) {
 					return null;
@@ -176,7 +196,8 @@ public final class ArdImpedanceModel {
 			}
 			copy[wall] = fractions;
 		}
-		return new WallModel(copy, tables, lengthX, lengthY, lengthZ);
+		return any ? new WallModel(copy, tables, lengthX, lengthY, lengthZ)
+			: null;
 	}
 
 	private static Map<String, double[][]> tables() {

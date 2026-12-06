@@ -68,6 +68,9 @@ final class CudaContext {
 
 		int cuDeviceGetName(Pointer name, int len, int device);
 
+		int cuDeviceGetAttribute(IntByReference value, int attribute,
+								 int device);
+
 		int cuCtxCreateV2(PointerByReference context, int flags, int device);
 
 		int cuCtxDestroyV2(Pointer context);
@@ -94,6 +97,8 @@ final class CudaContext {
 						   int blockX, int blockY, int blockZ,
 						   int sharedMemBytes, Pointer stream,
 						   Pointer kernelParams, Pointer extra);
+
+		int cuFuncSetAttribute(Pointer function, int attribute, int value);
 
 		int cuGetErrorString(int error, PointerByReference message);
 	}
