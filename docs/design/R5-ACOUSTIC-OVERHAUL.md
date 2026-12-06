@@ -143,6 +143,19 @@ and RT NEE, A/B switch propagation, tap caps, wall validation, stale docs.
 
 ## 6. Late reverb
 
+Landed 2026-12-06:
+- `LateRirPath` no longer bakes `rt:` taps into the base matrix and then
+  adds the composer output that already contains those taps. This removes
+  the +3..6 dB early-tail double-add.
+- An empty bake no longer reports `ready()`; the exact reflection sources
+  stay active instead of being replaced by a silent matrix.
+- CPU early diffuse is restored until an `RtEarlyField` exists (the old
+  switch disabled CPU early diffuse before any RT early field was produced).
+
+Still to fix: low-path distance staging, late matrix gain, 1.5 s truncation,
+tail onset at 0 s, no 250/500 Hz late bands, per-speaker RT identity, and
+RT tap density. These change acoustic defaults and need A/B sign-off.
+
 - Use ARD low RIR as the reference for decay, band shape and early/late
   overlap.
 - Keep direct/early/late gains separate; no master-volume dependence.
@@ -159,4 +172,7 @@ and RT NEE, A/B switch propagation, tap caps, wall validation, stale docs.
 | 2026-12-06 | pending | GPU multibox | 2-box vs single-box `corr=0.951` at 4 kHz test rate |
 | 2026-12-06 | pending | specular P0 | opt-in gate, CPU order-1 restored, voxel material index, full path length, speaker fingerprint |
 | 2026-12-06 | pending | directivity | fixed horizontal sign, added right/left regression test |
-| 2026-12-06 | pending | RT grid | seals air outside listener-connected region before tracing |
+| 2026-12-06 | pending | RT grid | seals air outside listener-connected region; oversized room disables RT instead of tracing a cut box |
+| 2026-12-06 | pending | early diffuse | CPU early field restored until a real RT early field exists |
+| 2026-12-06 | pending | specular timing | GPU specular adds per-channel direct-flight delay |
+| 2026-12-06 | pending | late reverb | removed duplicate RT-tap bake; empty bake no longer marks the matrix ready |

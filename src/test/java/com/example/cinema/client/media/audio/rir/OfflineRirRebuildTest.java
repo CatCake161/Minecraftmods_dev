@@ -42,25 +42,26 @@ class OfflineRirRebuildTest {
 		LateTailProfile profile = readProfile(
 			directory.resolve("profile.txt"));
 
-		LegacyTapBaker.BakedMatrix pre = FastLateTapBaker.bake(taps,
+		List<LateReflectionBus.Tap> diffuse = new ArrayList<>();
+		List<LateReflectionBus.Tap> discrete = new ArrayList<>();
+		for (LateReflectionBus.Tap tap : taps) {
+			if (tap.key().startsWith("rt:")) {
+				diffuse.add(tap);
+			} else {
+				discrete.add(tap);
+			}
+		}
+		LegacyTapBaker.BakedMatrix pre = FastLateTapBaker.bake(discrete,
 			sampleRate, frames, outputChannels, 0.12);
 		LegacyTapBaker.BakedMatrix post = pre;
-		if (profile != null) {
-			List<LateReflectionBus.Tap> diffuse = new ArrayList<>();
-			for (LateReflectionBus.Tap tap : taps) {
-				if (tap.key().startsWith("rt:")) {
-					diffuse.add(tap);
-				}
-			}
-			if (!diffuse.isEmpty()) {
-				LegacyTapBaker.BakedMatrix diffuseMatrix =
-					FastLateTapBaker.bake(diffuse, sampleRate, frames,
-						outputChannels, 0.12);
-				LegacyTapBaker.BakedMatrix tail = LateRirComposer.compose(
-					diffuseMatrix, new LateRirComposer.Parameters(sampleRate,
-						frames, 0.0, 0.02, 7_000.0, 0x5EEDL, profile));
-				post = pre.plus(tail);
-			}
+		if (profile != null && !diffuse.isEmpty()) {
+			LegacyTapBaker.BakedMatrix diffuseMatrix =
+				FastLateTapBaker.bake(diffuse, sampleRate, frames,
+					outputChannels, 0.12);
+			LegacyTapBaker.BakedMatrix tail = LateRirComposer.compose(
+				diffuseMatrix, new LateRirComposer.Parameters(sampleRate,
+					frames, 0.0, 0.02, 7_000.0, 0x5EEDL, profile));
+			post = pre.plus(tail);
 		}
 		Path preFile = directory.resolve("offline-pre.wav");
 		Path postFile = directory.resolve("offline-post.wav");
@@ -160,12 +161,16 @@ class OfflineRirRebuildTest {
 			outputChannels, 0.12);
 	}
 
-	private static LegacyTapBaker.BakedMatrix postWithProfile(		List<LateReflectionBus.Tap> taps, LateTailProfile profile,
+	private static LegacyTapBaker.BakedMatrix postWithProfile(
+		List<LateReflectionBus.Tap> taps, LateTailProfile profile,
 		int sampleRate, int frames, int outputChannels) {
 		List<LateReflectionBus.Tap> diffuse = new ArrayList<>();
+		List<LateReflectionBus.Tap> discrete = new ArrayList<>();
 		for (LateReflectionBus.Tap tap : taps) {
 			if (tap.key().startsWith("rt:")) {
 				diffuse.add(tap);
+			} else {
+				discrete.add(tap);
 			}
 		}
 		if (diffuse.isEmpty()) {
@@ -176,7 +181,7 @@ class OfflineRirRebuildTest {
 		LegacyTapBaker.BakedMatrix tail = LateRirComposer.compose(
 			diffuseMatrix, new LateRirComposer.Parameters(sampleRate,
 				frames, 0.0, 0.02, 7_000.0, 0x5EEDL, profile));
-		return FastLateTapBaker.bake(taps, sampleRate, frames,
+		return FastLateTapBaker.bake(discrete, sampleRate, frames,
 			outputChannels, 0.12).plus(tail);
 	}
 

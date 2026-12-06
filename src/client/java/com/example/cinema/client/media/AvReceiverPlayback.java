@@ -2065,8 +2065,11 @@ public final class AvReceiverPlayback {
 	}
 
 	private static boolean rtEarlyDiffuseActive(CinemaClientConfig config) {
-		return RT_EARLY_DIFFUSE_ENABLED && config != null
-			&& config.lateReverb() && config.rayTracingEnabled();
+		// There is no RtEarlyField yet. The RT bins contain orders 1-2, so
+		// disabling the CPU producers here would silently remove all early
+		// diffuse energy. Keep the CPU first-order field until a real early
+		// RT field exists.
+		return false;
 	}
 
 	private static boolean lateScatteringEnabled(CinemaClientConfig config) {
@@ -3223,16 +3226,14 @@ public final class AvReceiverPlayback {
 			maxBuildHeight, RT_GRID_MARGIN);
 		long cells = cellCount(bounds);
 		if (cells > AcousticVoxelGrid.MAX_CELLS && room != null) {
-			// A large detected room can exceed the voxel budget. Fall back to
-			// the listener/speaker box instead of disabling ray tracing.
+			// Do not fall back to a listener/speaker box: that cuts through
+			// the room and makes the kernel treat outside-grid as clear air.
+			// Keep the CPU/order-2 late path instead of tracing a false room.
 			CinemaLog.warn(CinemaLog.RECEIVER,
 				"{}: ray-trace grid with room bounds too large ({} cells), "
-					+ "falling back to listener/speaker bounds",
+					+ "disabling RT for this room",
 				receiverPos.toShortString(), cells);
-			bounds = rtGridBounds(listener.x, listener.y, listener.z,
-				physicalSpeakerWorldPositions, null, minBuildHeight,
-				maxBuildHeight, RT_GRID_MARGIN);
-			cells = cellCount(bounds);
+			return null;
 		}
 		if (cells <= 0 || cells > AcousticVoxelGrid.MAX_CELLS) {
 			CinemaLog.warn(CinemaLog.RECEIVER,

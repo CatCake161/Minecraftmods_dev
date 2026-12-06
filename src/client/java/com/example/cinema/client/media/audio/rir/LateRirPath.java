@@ -88,7 +88,8 @@ public final class LateRirPath implements AutoCloseable {
 	}
 
 	public boolean ready() {
-		return pending != null || convolver.currentMatrix() != null;
+		return !lastTaps.isEmpty()
+			&& (pending != null || convolver.currentMatrix() != null);
 	}
 
 	public boolean baking() {
@@ -214,31 +215,48 @@ public final class LateRirPath implements AutoCloseable {
 			try {
 				baking = true;
 				long start = System.nanoTime();
-				LegacyTapBaker.BakedMatrix combined = FastLateTapBaker.bake(
-					next.taps, sampleRate, frames, outputChannels,
-					RESPONSE_SECONDS);
-				// Reconstruct the continuous late field from the RT EDR. The
-				// discrete taps stay untouched; the per-band noise tail is
-				// added into the same matrix. This is part of the RT estimator,
-				// not an early/late playback split.
+				if (next.taps.isEmpty()) {
+					lastTaps = List.of();
+					lastMatrix = null;
+					lastTailProfile = next.tailProfile;
+					lastError = "";
+					continue;
+				}
+				List<LateReflectionBus.Tap> diffuse = new ArrayList<>();
 				if (next.tailProfile != null) {
-					List<LateReflectionBus.Tap> diffuse = new ArrayList<>();
 					for (LateReflectionBus.Tap tap : next.taps) {
 						if (tap != null && tap.key().startsWith("rt:")) {
 							diffuse.add(tap);
 						}
 					}
-					if (!diffuse.isEmpty()) {
-						LegacyTapBaker.BakedMatrix diffuseMatrix =
-							FastLateTapBaker.bake(diffuse, sampleRate, frames,
-								outputChannels, RESPONSE_SECONDS);
-						LegacyTapBaker.BakedMatrix tail =
-							LateRirComposer.compose(diffuseMatrix,
-								new LateRirComposer.Parameters(sampleRate,
-									frames, 0.0, 0.02, TAIL_LOWPASS_HZ,
-									TAIL_SEED, next.tailProfile));
-						combined = combined.plus(tail);
+				}
+				// The diffuse RT taps are rendered by LateRirComposer, which
+				// already contains their faded tap part. Excluding them from
+				// the base bake avoids adding the same taps twice (+3..6 dB).
+				java.util.Set<String> diffuseKeys = new java.util.HashSet<>();
+				for (LateReflectionBus.Tap tap : diffuse) {
+					diffuseKeys.add(tap.key());
+				}
+				List<LateReflectionBus.Tap> discrete = new ArrayList<>(
+					next.taps.size());
+				for (LateReflectionBus.Tap tap : next.taps) {
+					if (tap != null && !diffuseKeys.contains(tap.key())) {
+						discrete.add(tap);
 					}
+				}
+				LegacyTapBaker.BakedMatrix combined = FastLateTapBaker.bake(
+					discrete, sampleRate, frames, outputChannels,
+					RESPONSE_SECONDS);
+				if (!diffuse.isEmpty()) {
+					LegacyTapBaker.BakedMatrix diffuseMatrix =
+						FastLateTapBaker.bake(diffuse, sampleRate, frames,
+							outputChannels, RESPONSE_SECONDS);
+					LegacyTapBaker.BakedMatrix tail =
+						LateRirComposer.compose(diffuseMatrix,
+							new LateRirComposer.Parameters(sampleRate,
+								frames, 0.0, 0.02, TAIL_LOWPASS_HZ,
+								TAIL_SEED, next.tailProfile));
+					combined = combined.plus(tail);
 				}
 				pending = convolver.prepare(combined);
 				lastMatrix = combined;

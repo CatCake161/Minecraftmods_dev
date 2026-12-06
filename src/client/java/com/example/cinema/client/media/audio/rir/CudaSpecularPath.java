@@ -90,6 +90,8 @@ public final class CudaSpecularPath implements AutoCloseable {
 				material, CinemaAudioEngine.SAMPLE_RATE);
 			double pathMeters = pathMeters(tap, speakers, listener,
 				CudaSpecularSolver.SPEED_OF_SOUND);
+			double directDelay = directDelaySeconds(tap, speakers, listener,
+				CudaSpecularSolver.SPEED_OF_SOUND);
 			double damping = Math.max(2_000.0,
 				12_000.0 - 150.0 * pathMeters);
 			float[] bands = com.example.cinema.client.media.audio.dsp
@@ -98,7 +100,7 @@ public final class CudaSpecularPath implements AutoCloseable {
 			String key = "spec:" + tap.order() + ":" + tap.sequence()
 				+ ":" + tap.channel();
 			taps.add(new LateReflectionBus.Tap(tap.channel(),
-				tap.delaySeconds(), tap.gain(), damping,
+				tap.delaySeconds() + directDelay, tap.gain(), damping,
 				new float[]{tap.dirX(), tap.dirY(), tap.dirZ()},
 				null, null, key, filter, tap.order(), bands));
 		}
@@ -174,18 +176,41 @@ public final class CudaSpecularPath implements AutoCloseable {
 	private static double pathMeters(CudaSpecularSolver.Tap tap,
 									 List<CudaSpecularSolver.Speaker> speakers,
 									 Vec3 listener, float speedOfSound) {
-		CudaSpecularSolver.Speaker speaker = null;
+		CudaSpecularSolver.Speaker speaker = speakerFor(tap, speakers);
+		return (speaker == null ? 0.0 : directMeters(speaker, listener))
+			+ Math.abs(tap.delaySeconds()) * speedOfSound;
+	}
+
+	private static double directDelaySeconds(CudaSpecularSolver.Tap tap,
+											 List<CudaSpecularSolver.Speaker> speakers,
+											 Vec3 listener, float speedOfSound) {
+		CudaSpecularSolver.Speaker speaker = speakerFor(tap, speakers);
+		if (speaker == null || speakers.isEmpty()) {
+			return 0.0;
+		}
+		double nearest = Double.POSITIVE_INFINITY;
+		for (CudaSpecularSolver.Speaker candidate : speakers) {
+			nearest = Math.min(nearest, directMeters(candidate, listener));
+		}
+		return Math.max(0.0,
+			(directMeters(speaker, listener) - nearest) / speedOfSound);
+	}
+
+	private static CudaSpecularSolver.Speaker speakerFor(
+		CudaSpecularSolver.Tap tap,
+		List<CudaSpecularSolver.Speaker> speakers) {
 		for (CudaSpecularSolver.Speaker candidate : speakers) {
 			if (candidate.channel() == tap.channel()) {
-				speaker = candidate;
-				break;
+				return candidate;
 			}
 		}
-		double directMeters = speaker == null ? 0.0
-			: AcousticScale.blocksToMeters(listener.distanceTo(
-				new Vec3(speaker.x(), speaker.y(), speaker.z())));
-		return directMeters
-			+ Math.abs(tap.delaySeconds()) * speedOfSound;
+		return null;
+	}
+
+	private static double directMeters(CudaSpecularSolver.Speaker speaker,
+									   Vec3 listener) {
+		return AcousticScale.blocksToMeters(listener.distanceTo(
+			new Vec3(speaker.x(), speaker.y(), speaker.z())));
 	}
 
 	@Override
