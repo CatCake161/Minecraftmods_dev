@@ -60,6 +60,9 @@ dependencies {
 
 test {
 	useJUnitPlatform()
+	// The acoustic suite now loads a full 5 s snapshot and runs both the
+	// single-box and multi-box CUDA checks in one JVM.
+	maxHeapSize = '2g'
 }
 
 // Offline feasibility study for the directivity IIR. Reads the measured

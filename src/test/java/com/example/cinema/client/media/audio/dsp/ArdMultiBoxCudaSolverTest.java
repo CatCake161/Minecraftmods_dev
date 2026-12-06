@@ -70,6 +70,35 @@ class ArdMultiBoxCudaSolverTest {
 		}
 	}
 
+	@Test
+	void ySplitTransmitsThroughVerticalInterface() {
+		Assumptions.assumeTrue(ArdMultiBoxCudaSolver.available(),
+			"CUDA multi-box ARD unavailable");
+		AcousticScale.setMetersPerBlock(1.0);
+		try {
+			ArdBoxPlan plan = new ArdBoxPlan(0, 0, 0, 4, 1.0,
+				List.of(
+					new ArdBoxPlan.Box(0, 0, 0, 2, 2, 2, List.of()),
+					new ArdBoxPlan.Box(0, 3, 0, 2, 5, 2, List.of())),
+				List.of(new ArdBoxPlan.Interface(0, 1, ArdBoxPlan.Axis.Y,
+					0, 2, 0, 2)));
+			ArdBoxModel lower = ArdBoxModel.build(plan, plan.boxes().get(0),
+				null, new Vec3(1.5, 1.5, 1.5), FC, RATE, 0.5, PPW);
+			ArdBoxModel upper = ArdBoxModel.build(plan, plan.boxes().get(1),
+				new Vec3(1.5, 1.5, 1.5), null, FC, RATE, 0.5, PPW);
+			float[] ir = ArdMultiBoxCudaSolver.render(plan,
+				List.of(lower, upper), 1, 0, FC, RATE, 0.2);
+
+			double peak = peak(ir);
+			System.out.printf(java.util.Locale.ROOT,
+				"[ard-mb-y] peak=%.3e%n", peak);
+			assertTrue(peak > 0.0, "vertical interface did not transmit");
+		} finally {
+			AcousticScale.setMetersPerBlock(
+				AcousticScale.DEFAULT_METERS_PER_BLOCK);
+		}
+	}
+
 	private static double correlation(float[] a, float[] b) {
 		int n = Math.min(a.length, b.length);
 		double meanA = 0.0;
