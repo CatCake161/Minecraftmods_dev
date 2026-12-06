@@ -131,6 +131,24 @@ class AcousticRoomTest {
 	}
 
 	@Test
+	void reflectionKeyChangesWhenFillCompletenessChanges() {
+		RoomFill complete = new RoomFill(24.0, 40.0, 0.0, 0.1, 0.1, 0.1,
+			AxisAbsorption.EMPTY, AxisAbsorption.EMPTY, AxisAbsorption.EMPTY,
+			24, true, 0, Vec3.ZERO, new Vec3(4.0, 3.0, 6.0), 1L, List.of());
+		RoomFill incomplete = new RoomFill(24.0, 40.0, 0.0, 0.1, 0.1, 0.1,
+			AxisAbsorption.EMPTY, AxisAbsorption.EMPTY, AxisAbsorption.EMPTY,
+			24, false, 0, Vec3.ZERO, new Vec3(4.0, 3.0, 6.0), 1L, List.of());
+		AcousticRoom a = AcousticRoom.box(Vec3.ZERO,
+			new Vec3(4.0, 3.0, 6.0), boxSurfaces(4.0, 3.0, 6.0, UNIFORM),
+			true, "", complete);
+		AcousticRoom b = AcousticRoom.box(Vec3.ZERO,
+			new Vec3(4.0, 3.0, 6.0), boxSurfaces(4.0, 3.0, 6.0, UNIFORM),
+			true, "", incomplete);
+
+		assertNotEquals(a.reflectionKey(), b.reflectionKey());
+	}
+
+	@Test
 	void reflectionSurfacesPreferFillPatchesAndFallBackToBoxPlanes() {
 		AcousticSurface patch = new AcousticSurface(AcousticSurface.Axis.X, 4.0,
 			-1.0, 0.0, 2.0, 0.0, 2.0,

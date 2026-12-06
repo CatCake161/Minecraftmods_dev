@@ -376,6 +376,7 @@ public record AcousticRoom(boolean valid, String fallbackReason,
 		// changes delays, gains and FIRs, so caches keyed by this value must
 		// rebuild as well.
 		hash = 31L * hash + Double.doubleToLongBits(AcousticScale.metersPerBlock());
+		hash = 31L * hash + (valid ? 1L : 0L);
 		hash = 31L * hash + Double.doubleToLongBits(min.x);
 		hash = 31L * hash + Double.doubleToLongBits(min.y);
 		hash = 31L * hash + Double.doubleToLongBits(min.z);
@@ -383,19 +384,25 @@ public record AcousticRoom(boolean valid, String fallbackReason,
 		hash = 31L * hash + Double.doubleToLongBits(max.y);
 		hash = 31L * hash + Double.doubleToLongBits(max.z);
 		hash = 31L * hash + surfaces.size();
-		long surfaceHash = 0L;
+		// Order-sensitive hashing: summing surface hashes can hide a reorder
+		// or two cancelling changes.
 		for (AcousticSurface surface : surfaces) {
-			surfaceHash += surface.hashCode();
+			hash = 31L * hash + surface.hashCode();
 		}
-		hash = 31L * hash + surfaceHash;
 		if (fill != null) {
+			hash = 31L * hash + (fill.complete() ? 1L : 0L);
+			hash = 31L * hash + fill.openFaces();
+			hash = 31L * hash + Double.doubleToLongBits(fill.min().x);
+			hash = 31L * hash + Double.doubleToLongBits(fill.min().y);
+			hash = 31L * hash + Double.doubleToLongBits(fill.min().z);
+			hash = 31L * hash + Double.doubleToLongBits(fill.max().x);
+			hash = 31L * hash + Double.doubleToLongBits(fill.max().y);
+			hash = 31L * hash + Double.doubleToLongBits(fill.max().z);
 			List<AcousticSurface> patches = fill.reflectionSurfaces();
 			hash = 31L * hash + patches.size();
-			long patchHash = 0L;
 			for (AcousticSurface patch : patches) {
-				patchHash += patch.hashCode();
+				hash = 31L * hash + patch.hashCode();
 			}
-			hash = 31L * hash + patchHash;
 		}
 		return hash;
 	}
