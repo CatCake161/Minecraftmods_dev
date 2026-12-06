@@ -1380,7 +1380,8 @@ public final class AvReceiverPlayback {
 				(float) Math.min(0.30, lateDelayLimit.maxDelaySeconds(3)),
 				1.0e-5f, temperatureC, humidityPercent, pressureKpa);
 		}
-		boolean gpuSpecularActive = !gpuSpecular.isEmpty();
+		boolean gpuSpecularActive = !gpuSpecular.isEmpty()
+			&& config.lateReverb();
 		gpuSpecularLateTaps = gpuSpecularActive
 			? gpuSpecular.stream().filter(tap -> tap.order() >= 2).toList()
 			: List.of();
@@ -1543,6 +1544,12 @@ public final class AvReceiverPlayback {
 		// A 1.5 s matrix is expensive, so publish early-tap changes at the same
 		// coarse cadence as the late field instead of every reflection update.
 		currentLateTaps = withScatter(currentLateTaps);
+		if (gpuSpecularActive && publishedOrder < PUBLISHED_ORDER_MIRROR) {
+			// GPU specular owns order 2-3 in this update, so it must satisfy the
+			// state transition that the CPU order-2 publish normally provides.
+			publishedOrder = PUBLISHED_ORDER_MIRROR;
+			rtGridFailed = false;
+		}
 		long matrixNow = System.currentTimeMillis();
 		if (matrixNow - lastEarlyMatrixRefreshMillis >= 750L) {
 			lastEarlyMatrixRefreshMillis = matrixNow;

@@ -176,3 +176,4 @@ RT tap density. These change acoustic defaults and need A/B sign-off.
 | 2026-12-06 | pending | early diffuse | CPU early field restored until a real RT early field exists |
 | 2026-12-06 | pending | specular timing | GPU specular adds per-channel direct-flight delay |
 | 2026-12-06 | pending | late reverb | removed duplicate RT-tap bake; empty bake no longer marks the matrix ready |
+| 2026-12-06 | pending | RT state | GPU specular now publishes the mirror-state transition so RT accumulation can restart; disabled with late reverb off |
