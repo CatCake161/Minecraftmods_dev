@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
+import com.example.cinema.client.media.audio.acoustics.room.AcousticMaterial;
+
 /**
  * Host-side accumulator for the ray-traced order &gt;= 3 late field.
  *
@@ -11,13 +13,13 @@ import java.util.List;
  * few thousand rays is far too noisy to publish directly, so several passes
  * with different ray sets are merged here before they reach
  * {@code LateReflectionBus}. Records are folded into a fixed grid of
- * {@code 6 channels x 64 delay bins x 256 direction bins}:
+ * {@code 6 channels x 256 delay bins x 576 direction bins}:
  *
  * <ul>
- *   <li>delay bins are {@value #DELAY_BIN_SECONDS} s wide and covered in the
- *       same listener-relative delay domain the bus consumes;</li>
- *   <li>direction bins use an octahedral map, so the 256 bins span the whole
- *       sphere without polar clustering (a bin is roughly 7 degrees across,
+ *   <li>delay bins are {@value #DELAY_BIN_SECONDS} s wide, so the 2.56 s
+ *       window covers the whole late-bus delay range the bus consumes;</li>
+ *   <li>direction bins use an octahedral map, so the 576 bins span the whole
+ *       sphere without polar clustering (a bin is roughly 4.8 degrees across,
  *       which is below the 15 degree premium de-duplication angle).</li>
  * </ul>
  *
@@ -36,15 +38,36 @@ import java.util.List;
  */
 public final class RtLateFieldBins {
 	public static final int CHANNELS = 6;
-	/** 10 ms per bin, 64 bins = 640 ms, above the late-bus delay ceiling. */
-	public static final int DELAY_BINS = 128;
+	/** 10 ms per bin, 256 bins = 2.56 s, above the late-bus delay ceiling. */
+	public static final int DELAY_BINS = 256;
 	public static final double DELAY_BIN_SECONDS = 0.010;
-	/** 256 octahedral cells over the sphere (~7 degrees across). */
-	public static final int DIR_BINS = 256;
-	public static final int DIR_GRID = 16;
+	/**
+	 * Octahedral grid edge length. 24 keeps the accumulator at ~33.8 MiB;
+	 * 32 (~3.6 degrees per cell) would need 60.0 MiB for 1024 cells, so the
+	 * coarser 24 x 24 grid is the memory-bounded choice.
+	 */
+	public static final int DIR_GRID = 24;
+	/** {@value} octahedral cells over the sphere (~4.8 degrees across). */
+	public static final int DIR_BINS = DIR_GRID * DIR_GRID;
 	public static final int BIN_COUNT = CHANNELS * DELAY_BINS * DIR_BINS;
 	/** Longest delay a bin can hold, in seconds. */
 	public static final double MAX_DELAY_SECONDS = DELAY_BINS * DELAY_BIN_SECONDS;
+	/**
+	 * Heap bytes one bin costs: {@code energy} is a double, the seven other
+	 * per-bin fields (delay, three direction sums, high, order, material peak)
+	 * are floats and {@code material} is an int.
+	 */
+	public static final int BIN_BYTES = Double.BYTES + 8 * Float.BYTES
+		+ Integer.BYTES;
+	/** Total heap footprint of the always-on bin arrays, in bytes. */
+	public static final long BIN_MEMORY_BYTES = (long) BIN_COUNT * BIN_BYTES;
+	/**
+	 * Extra heap the six-band accumulator costs once the first banded hit
+	 * arrives: six weighted sums plus one power weight per bin. It is allocated
+	 * lazily, so a run without band data never pays for it.
+	 */
+	public static final long BAND_MEMORY_BYTES = (long) BIN_COUNT
+		* (HighFrequencyBands.COUNT + 1) * Float.BYTES;
 
 	/**
 	 * One merged late tap: the energy centroid of a bin. {@code direction} is
@@ -53,7 +76,23 @@ public final class RtLateFieldBins {
 	 */
 	public record BinTap(int channel, double delaySeconds, double gain,
 						 float[] direction, double high, int material,
-						 int order) {
+						 double scatter, int order, float[] bands) {
+		public BinTap {
+			bands = bands == null ? null : bands.clone();
+		}
+
+		public BinTap(int channel, double delaySeconds, double gain,
+					  float[] direction, double high, int material,
+					  double scatter, int order) {
+			this(channel, delaySeconds, gain, direction, high, material,
+				scatter, order, null);
+		}
+
+		public BinTap(int channel, double delaySeconds, double gain,
+					  float[] direction, double high, int material, int order) {
+			this(channel, delaySeconds, gain, direction, high, material, 1.0,
+				order, null);
+		}
 	}
 
 	/** Sum of {@code gain^2} over every accumulated hit in the bin. */
@@ -63,10 +102,17 @@ public final class RtLateFieldBins {
 	private final float[] dirY = new float[BIN_COUNT];
 	private final float[] dirZ = new float[BIN_COUNT];
 	private final float[] highSum = new float[BIN_COUNT];
+	private final float[] scatterSum = new float[BIN_COUNT];
 	private final float[] orderSum = new float[BIN_COUNT];
 	/** Material of the strongest single hit; the bin's material vote. */
 	private final int[] material = new int[BIN_COUNT];
 	private final float[] materialPeak = new float[BIN_COUNT];
+	/**
+	 * Energy-weighted six-band sums and their power weight, allocated on the
+	 * first banded hit. {@code bands[k * BIN_COUNT + index]}.
+	 */
+	private float[] bandSum;
+	private float[] bandPower;
 	private int passes;
 
 	public RtLateFieldBins() {
@@ -81,9 +127,16 @@ public final class RtLateFieldBins {
 		Arrays.fill(dirY, 0.0f);
 		Arrays.fill(dirZ, 0.0f);
 		Arrays.fill(highSum, 0.0f);
+		Arrays.fill(scatterSum, 0.0f);
 		Arrays.fill(orderSum, 0.0f);
 		Arrays.fill(material, -1);
 		Arrays.fill(materialPeak, 0.0f);
+		if (bandSum != null) {
+			Arrays.fill(bandSum, 0.0f);
+		}
+		if (bandPower != null) {
+			Arrays.fill(bandPower, 0.0f);
+		}
 		passes = 0;
 	}
 
@@ -107,21 +160,39 @@ public final class RtLateFieldBins {
 	}
 
 	/**
-	 * Folds one hit into the bins.
+	 * Folds one speaker channel of a hit into the bins. Production folds every
+	 * channel with {@code gain > 1e-9}; {@code delaySeconds} must already
+	 * include the last segment (hit -> speaker).
 	 *
-	 * @param delaySeconds listener-relative delay the bus will use, in seconds
-	 * @return false when the hit was rejected (no speaker, no energy, or
-	 *         outside the delay window)
+	 * @param gain amplitude in the {@code LateReflectionBus.Tap.gain()} domain
+	 * @return false when the channel or delay is outside the window
 	 */
-	public boolean accumulate(CudaRayTracer.Hit hit, double delaySeconds) {
-		if (hit == null) {
-			return false;
-		}
-		int channel = hit.channel();
+	public boolean add(int channel, double delaySeconds, float dx,
+					   float dy, float dz, float gain, float high,
+					   int order, int materialIndex) {
+		return add(channel, delaySeconds, dx, dy, dz, gain, high, order,
+			materialIndex, 1.0);
+	}
+
+	public boolean add(int channel, double delaySeconds, float dx,
+					   float dy, float dz, float gain, float high,
+					   int order, int materialIndex, double scatter) {
+		return add(channel, delaySeconds, dx, dy, dz, gain, high, order,
+			materialIndex, scatter, null);
+	}
+
+	/**
+	 * Same as above plus the hit's six-band spectral tilt (relative to the
+	 * scalar path). The bands are weighted by the hit power, so the published
+	 * tap keeps the energy centroid of the bin.
+	 */
+	public boolean add(int channel, double delaySeconds, float dx,
+					   float dy, float dz, float gain, float high,
+					   int order, int materialIndex, double scatter,
+					   float[] bands) {
 		if (channel < 0 || channel >= CHANNELS) {
 			return false;
 		}
-		float gain = hit.gain();
 		if (!(gain > 0.0f) || !Float.isFinite(gain)) {
 			return false;
 		}
@@ -133,20 +204,54 @@ public final class RtLateFieldBins {
 			return false;
 		}
 		int index = index(channel, delayBin,
-			directionBin(hit.dirX(), hit.dirY(), hit.dirZ()));
+			directionBin(dx, dy, dz));
 		double power = (double) gain * gain;
 		energy[index] += power;
 		delaySum[index] += (float) (power * delaySeconds);
-		dirX[index] += (float) (power * hit.dirX());
-		dirY[index] += (float) (power * hit.dirY());
-		dirZ[index] += (float) (power * hit.dirZ());
-		highSum[index] += (float) (power * hit.high());
-		orderSum[index] += (float) (power * hit.order());
+		dirX[index] += (float) (power * dx);
+		dirY[index] += (float) (power * dy);
+		dirZ[index] += (float) (power * dz);
+		highSum[index] += (float) (power * high);
+		scatterSum[index] += (float) (power * scatter);
+		orderSum[index] += (float) (power * order);
 		if (power > materialPeak[index]) {
 			materialPeak[index] = (float) power;
-			material[index] = hit.material();
+			material[index] = materialIndex;
+		}
+		if (bands != null && bands.length >= HighFrequencyBands.COUNT) {
+			if (bandSum == null) {
+				bandSum = new float[HighFrequencyBands.COUNT * BIN_COUNT];
+				bandPower = new float[BIN_COUNT];
+			}
+			for (int band = 0; band < HighFrequencyBands.COUNT; band++) {
+				double value = bands[band];
+				if (!Double.isFinite(value)) {
+					value = 0.0;
+				}
+				value = Math.max(0.0, Math.min(8.0, value));
+				bandSum[band * BIN_COUNT + index] += (float) (power * value);
+			}
+			bandPower[index] += (float) power;
 		}
 		return true;
+	}
+
+	/**
+	 * Folds one hit into the bins using only its strongest channel. Kept for
+	 * callers that predate the per-channel path; the playback host uses
+	 * {@link #add} for all six channels.
+	 *
+	 * @param delaySeconds listener-relative delay the bus will use, in seconds
+	 * @return false when the hit was rejected (no speaker, no energy, or
+	 *         outside the delay window)
+	 */
+	public boolean accumulate(CudaRayTracer.Hit hit, double delaySeconds) {
+		if (hit == null) {
+			return false;
+		}
+		return add(hit.channel(), delaySeconds, hit.dirX(), hit.dirY(),
+			hit.dirZ(), hit.gain(), hit.high(), hit.order(), hit.material(),
+			1.0, hit.bands());
 	}
 
 	/** Marks the folded hits as one complete pass. */
@@ -156,6 +261,18 @@ public final class RtLateFieldBins {
 
 	/** Converts every non-empty bin into a pass-averaged late tap. */
 	public List<BinTap> taps(double minGain) {
+		return taps(minGain, null, 0.0, 0.0, 0.0);
+	}
+
+	/**
+	 * Converts every non-empty bin into a late tap. When the bin received
+	 * per-hit six-band data from the CUDA tracer, the tap carries the
+	 * power-weighted spectral tilt; otherwise the material/air model fills it
+	 * from {@code materials} and the listener-relative delay.
+	 */
+	public List<BinTap> taps(double minGain, List<AcousticMaterial> materials,
+							 double temperatureC, double humidityPercent,
+							 double pressureKpa) {
 		if (passes <= 0) {
 			return List.of();
 		}
@@ -178,22 +295,49 @@ public final class RtLateFieldBins {
 					float sx = dirX[index];
 					float sy = dirY[index];
 					float sz = dirZ[index];
-					double length = Math.sqrt((double) sx * sx
-						+ (double) sy * sy + (double) sz * sz);
+					// The accumulated vector scales with the bin's power, so a
+					// quiet bin must be compared after dividing by its energy.
+					// Testing the raw sum against 1e-9 silently dropped every
+					// quiet bin (measurably ~8% of the late-field power).
+					double cx = sx / binEnergy;
+					double cy = sy / binEnergy;
+					double cz = sz / binEnergy;
+					double length = Math.sqrt(cx * cx + cy * cy + cz * cz);
 					if (!(length > 1.0e-9)) {
 						continue;
 					}
 					double delay = delaySum[index] / binEnergy;
 					double high = highSum[index] / binEnergy;
+					double scatter = scatterSum[index] / binEnergy;
 					int order = (int) Math.round(orderSum[index] / binEnergy);
+					float[] bands = null;
+					if (bandSum != null && bandPower[index] > 0.0f) {
+						float weight = bandPower[index];
+						bands = new float[HighFrequencyBands.COUNT];
+						for (int band = 0;
+							 band < HighFrequencyBands.COUNT; band++) {
+							bands[band] = bandSum[band * BIN_COUNT + index]
+								/ weight;
+						}
+					} else if (materials != null) {
+						int materialIndex = material[index];
+						if (materialIndex >= 0
+							&& materialIndex < materials.size()) {
+							double pathMeters = Math.max(0.0, delay) * 343.0;
+							bands = HighFrequencyBands.relativeGains(
+								materials.get(materialIndex), pathMeters,
+								temperatureC, humidityPercent, pressureKpa);
+						}
+					}
 					taps.add(new BinTap(channel,
 						Math.max(0.0, Math.min(MAX_DELAY_SECONDS, delay)),
 						gain,
-						new float[]{(float) (sx / length),
-							(float) (sy / length), (float) (sz / length)},
+						new float[]{(float) (cx / length),
+							(float) (cy / length), (float) (cz / length)},
 						Math.max(0.0, Math.min(1.0, high)),
 						material[index],
-						Math.max(0, Math.min(5, order))));
+						Math.max(0.0, Math.min(1.0, scatter)),
+						Math.max(0, Math.min(5, order)), bands));
 				}
 			}
 		}

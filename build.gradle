@@ -62,6 +62,16 @@ test {
 	useJUnitPlatform()
 }
 
+// Offline feasibility study for the directivity IIR. Reads the measured
+// profiles from run/cinema/speaker_data/profiles and writes a Markdown report;
+// it does not touch the game or any production code path.
+tasks.register('directivityIirReport', JavaExec) {
+	group = 'verification'
+	description = 'Fits RBJ biquad cascades to the measured speaker directivity.'
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = 'com.example.cinema.client.media.audio.speaker.DirectivityIirReport'
+}
+
 processResources {
 	def version = project.version
 	inputs.property "version", version

@@ -2,7 +2,9 @@ package com.example.cinema.client.media.audio.acoustics.room;
 
 import net.minecraft.world.phys.Vec3;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Bounded flood-fill result for the connected air volume around the listener.
@@ -23,7 +25,8 @@ public record RoomFill(double volume, double surfaceArea, double openArea,
 					   AxisAbsorption zAxis,
 					   int cells, boolean complete, int openFaces,
 					   Vec3 min, Vec3 max, long gameTime,
-					   List<AcousticSurface> reflectionSurfaces) {
+					   List<AcousticSurface> reflectionSurfaces,
+					   List<Map<String, Double>> wallFractions) {
 	private static final int FACE_MASK = 0x3F;
 
 	public enum Face {
@@ -67,6 +70,27 @@ public record RoomFill(double volume, double surfaceArea, double openArea,
 		max = max == null ? min : max;
 		reflectionSurfaces = reflectionSurfaces == null
 			? List.of() : List.copyOf(reflectionSurfaces);
+		if (wallFractions == null || wallFractions.isEmpty()) {
+			wallFractions = List.of();
+		} else {
+			List<Map<String, Double>> copy = new ArrayList<>(wallFractions.size());
+			for (Map<String, Double> wall : wallFractions) {
+				copy.add(wall == null ? Map.of() : Map.copyOf(wall));
+			}
+			wallFractions = List.copyOf(copy);
+		}
+	}
+
+	/** Backward-compatible constructor without per-wall material fractions. */
+	public RoomFill(double volume, double surfaceArea, double openArea,
+					double alphaLow, double alphaMid, double alphaHigh,
+					AxisAbsorption xAxis, AxisAbsorption yAxis,
+					AxisAbsorption zAxis, int cells, boolean complete,
+					int openFaces, Vec3 min, Vec3 max, long gameTime,
+					List<AcousticSurface> reflectionSurfaces) {
+		this(volume, surfaceArea, openArea, alphaLow, alphaMid, alphaHigh,
+			xAxis, yAxis, zAxis, cells, complete, openFaces, min, max,
+			gameTime, reflectionSurfaces, List.of());
 	}
 
 	public int reflectionSurfaceCount() {

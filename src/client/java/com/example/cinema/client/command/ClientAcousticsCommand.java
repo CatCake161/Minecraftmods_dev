@@ -210,11 +210,8 @@ public final class ClientAcousticsCommand {
 			late.target().roomConstant(),
 			late.target().criticalDistanceMeters())));
 		source.sendFeedback(Component.literal(String.format(Locale.ROOT,
-			"acoustics: late floor=%+.0f dB re direct, direct=%.1f dB, "
-				+ "tapFloor=%.1f dB, RT60=%.2f s, lateMaxDelay=%.1f ms",
-			config.lateFloorDb(),
+			"acoustics: direct=%.1f dB, RT60=%.2f s, lateMaxDelay=%.1f ms",
 			LateReflectionAudibility.amplitudeDb(Math.sqrt(late.directPower())),
-			LateReflectionAudibility.amplitudeDb(Math.sqrt(late.floorPower())),
 			late.rt60Seconds(), late.maxDelaySeconds() * 1_000.0)));
 		RoomFill fill = room.fill();
 		String fillState = fill == null ? "none"
@@ -224,8 +221,9 @@ public final class ClientAcousticsCommand {
 			room.valid(), room.fallbackReason().isBlank() ? "-" : room.fallbackReason(),
 			fillState, snapshot.version())));
 		source.sendFeedback(Component.literal(String.format(Locale.ROOT,
-			"acoustics: size=%s boxVolume=%.1f m3 boxSurface=%.1f m2",
-			room.sizeLabel(), room.volumeMeters3(), room.surfaceAreaMeters2())));
+			"acoustics: size=%s acoustic=%s boxVolume=%.1f m3 boxSurface=%.1f m2",
+			room.sizeLabel(), room.acousticSizeLabel(),
+			room.volumeMeters3(), room.surfaceAreaMeters2())));
 		source.sendFeedback(Component.literal(String.format(Locale.ROOT,
 			"acoustics: reflection delay limit order1/2/3/4=%.1f/%.1f/%.1f/%.1f ms "
 				+ "historySafe=%.1f ms lateLimit=%.1f ms",
@@ -435,9 +433,8 @@ public final class ClientAcousticsCommand {
 		}
 		AcousticRoom room = snapshot.room();
 		CinemaClientConfig config = CinemaClientConfig.get();
-		double lateMaxDelay = LateReflectionAudibility.maxDelaySeconds(
-			room.rt60MidMeters(), config.lateFloorDb(),
-			CinemaAudioEngine.maxReflectionDelaySeconds());
+		double lateMaxDelay =
+			CinemaAudioEngine.maxReflectionDelaySeconds();
 		ReflectionDelayLimit delayLimit =
 			ReflectionDelayLimit.constant(lateMaxDelay);
 		ReflectionProbe probe = new ReflectionProbe(level);
@@ -448,10 +445,10 @@ public final class ClientAcousticsCommand {
 		boolean scattering = config.lateReverb() && config.scatteringEnabled();
 		source.sendFeedback(Component.literal(String.format(Locale.ROOT,
 			"acoustics: higher-order paths maxOrder=%d capPerSpeaker=%d "
-				+ "visitCap=%d lateLimit=%.1f ms floor=%+.0f dB re direct "
+				+ "visitCap=%d lateLimit=%.1f ms "
 				+ "scattering=%s",
 			maxOrder, PATH_STAT_MAX, ImageSourcePathSolver.MAX_VISITS,
-			lateMaxDelay * 1_000.0, config.lateFloorDb(),
+			lateMaxDelay * 1_000.0,
 			scattering ? "ON" : "OFF")));
 		List<AcousticSpeaker> speakers = nearestSpeakers(snapshot);
 		for (AcousticSpeaker speaker : speakers) {
@@ -533,7 +530,7 @@ public final class ClientAcousticsCommand {
 	private record LateDiagnostics(LateReflectionSettings settings,
 								   LateReflectionTarget.Result target,
 								   double directPower,
-								   double floorPower, double maxDelaySeconds,
+								   double maxDelaySeconds,
 								   double rt60Seconds) {
 	}
 
@@ -584,13 +581,10 @@ public final class ClientAcousticsCommand {
 				/ Math.max(1.0, source.distanceMeters());
 			directPower += amplitude * amplitude;
 		}
-		double floorPower = LateReflectionAudibility.floorPower(
-			directPower, config.lateFloorDb());
 		double rt60 = room == null ? 0.0 : room.rt60MidMeters();
-		double maxDelay = LateReflectionAudibility.maxDelaySeconds(rt60,
-			config.lateFloorDb(), CinemaAudioEngine.maxReflectionDelaySeconds());
+		double maxDelay = CinemaAudioEngine.maxReflectionDelaySeconds();
 		return new LateDiagnostics(settings, target, directPower,
-			floorPower, maxDelay, rt60);
+			maxDelay, rt60);
 	}
 
 	private static Point3 pointOf(Vec3 point) {

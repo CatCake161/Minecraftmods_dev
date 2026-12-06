@@ -10,10 +10,11 @@ import java.util.List;
  *
  * <p>It mirrors the kernel instruction for instruction: the same Fibonacci
  * ray set, the same one-block DDA, the same {@code reflect * sqrt(scatter)}
- * energy update, the same integer hash for the diffuse continuation and the
- * same last-bounce next-event estimation. All arithmetic stays in
- * {@code float}, in the same order as the kernel, so the result is a numeric
- * oracle the GPU output can be diffed against instead of trusting the ear.
+ * energy update, the same integer hash for the diffuse continuation, the same
+ * {@code sqrt(4*pi/rays)} amplitude normalization and next-event estimation on
+ * every order &gt;= 3 bounce. All arithmetic stays in {@code float}, in the
+ * same order as the kernel, so the result is a numeric oracle the GPU output
+ * can be diffed against instead of trusting the ear.
  *
  * <p>The class is test-only on purpose: it never enters the client source set,
  * so it cannot drift into production code by accident.
@@ -23,12 +24,17 @@ final class CpuRayTraceReference {
 	private static final float AIR_EPS = 1.0e-3f;
 	private static final float SPEED_OF_SOUND = 343.0f;
 	private static final int CHANNELS = 6;
+	/** First reflection order the diffuse late field may feed. */
+	private static final int DEFAULT_MIN_ORDER = 3;
 
 	private final byte[] solid;
 	private final float[] reflect;
 	private final float[] scatter;
 	private final float[] high;
 	private final int[] materialId;
+	private final float[] matBand;
+	private final float[] airAlpha;
+	private final int matBandCount;
 	private final int sx;
 	private final int sy;
 	private final int sz;
@@ -39,12 +45,26 @@ final class CpuRayTraceReference {
 	/** Reused DDA result, so the inner loops allocate nothing. */
 	private final March march = new March();
 
-	private CpuRayTraceReference(AcousticVoxelGrid grid) {
+	private CpuRayTraceReference(AcousticVoxelGrid grid, float[] airAlpha) {
 		this.solid = grid.solid;
 		this.reflect = grid.reflect;
 		this.scatter = grid.scatter;
 		this.high = grid.high;
 		this.materialId = grid.materialId;
+		this.matBandCount = grid.materials == null ? 0
+			: grid.materials.size();
+		this.matBand = new float[matBandCount * HighFrequencyBands.COUNT];
+		for (int material = 0; material < matBandCount; material++) {
+			float[] gains = HighFrequencyBands.materialGains(
+				grid.materials.get(material));
+			System.arraycopy(gains, 0, matBand,
+				material * HighFrequencyBands.COUNT, HighFrequencyBands.COUNT);
+		}
+		this.airAlpha = new float[HighFrequencyBands.COUNT];
+		if (airAlpha != null) {
+			System.arraycopy(airAlpha, 0, this.airAlpha, 0,
+				Math.min(airAlpha.length, HighFrequencyBands.COUNT));
+		}
 		this.sx = grid.sizeX;
 		this.sy = grid.sizeY;
 		this.sz = grid.sizeZ;
@@ -81,12 +101,49 @@ final class CpuRayTraceReference {
 									 float metersPerBlock,
 									 List<CudaRayTracer.Speaker> speakers,
 									 float rayOffset) {
+		return trace(grid, listenerX, listenerY, listenerZ, rays, bounces,
+			maxDistanceMeters, metersPerBlock, speakers, rayOffset,
+			DEFAULT_MIN_ORDER);
+	}
+
+	/**
+	 * Same as {@link #trace(AcousticVoxelGrid, float, float, float, int, int,
+	 * float, float, List, float)} but with an explicit next-event-estimation
+	 * threshold, matching {@link CudaRayTracer#trace(float, float, float, int,
+	 * int, float, float, List, float, int)}.
+	 */
+	static CudaRayTracer.Hit[] trace(AcousticVoxelGrid grid,
+									 float listenerX, float listenerY,
+									 float listenerZ,
+									 int rays, int bounces,
+									 float maxDistanceMeters,
+									 float metersPerBlock,
+									 List<CudaRayTracer.Speaker> speakers,
+									 float rayOffset, int minOrder) {
+		return trace(grid, listenerX, listenerY, listenerZ, rays, bounces,
+			maxDistanceMeters, metersPerBlock, speakers, rayOffset, minOrder,
+			null);
+	}
+
+	/**
+	 * Same as above with the kernel's per-band air attenuation (nepers per
+	 * metre); {@code null} means zero, matching a GPU trace without air.
+	 */
+	static CudaRayTracer.Hit[] trace(AcousticVoxelGrid grid,
+									 float listenerX, float listenerY,
+									 float listenerZ,
+									 int rays, int bounces,
+									 float maxDistanceMeters,
+									 float metersPerBlock,
+									 List<CudaRayTracer.Speaker> speakers,
+									 float rayOffset, int minOrder,
+									 float[] airAlpha) {
 		if (grid == null || rays <= 0 || bounces <= 0) {
 			return new CudaRayTracer.Hit[0];
 		}
-		return new CpuRayTraceReference(grid).run(listenerX, listenerY,
-			listenerZ, rays, bounces, maxDistanceMeters, metersPerBlock,
-			speakers, rayOffset);
+		return new CpuRayTraceReference(grid, airAlpha).run(listenerX,
+			listenerY, listenerZ, rays, bounces, maxDistanceMeters,
+			metersPerBlock, speakers, rayOffset, minOrder);
 	}
 
 	private CudaRayTracer.Hit[] run(float lx, float ly, float lz,
@@ -94,7 +151,7 @@ final class CpuRayTraceReference {
 									float maxDistanceMeters,
 									float metersPerBlock,
 									List<CudaRayTracer.Speaker> speakers,
-									float rayOffset) {
+									float rayOffset, int minOrder) {
 		if (maxDistanceMeters <= 0.0f || !Float.isFinite(maxDistanceMeters)) {
 			maxDistanceMeters = 64.0f;
 		}
@@ -149,6 +206,16 @@ final class CpuRayTraceReference {
 			float travelled = 0.0f;
 			float energy = 1.0f;
 			float highSum = 0.0f;
+			float[] bandEnergy = new float[HighFrequencyBands.COUNT];
+			java.util.Arrays.fill(bandEnergy, 1.0f);
+			// Same amplitude normalization as the kernel: sqrt(4*pi/rays), so
+			// one ray stands for 4*pi/rays of solid angle and the binned power
+			// is independent of the ray count.
+			float ampNorm = (float) Math.sqrt(
+				(4.0f * (float) Math.PI) / (float) rays);
+			float dDirX = 0.0f;
+			float dDirY = 0.0f;
+			float dDirZ = 0.0f;
 
 			for (int b = 0; b < bounces; b++) {
 				if (!marchSolid(px, py, pz, dx, dy, dz, maxDistance, march)) {
@@ -160,8 +227,12 @@ final class CpuRayTraceReference {
 				float ny = march.ny;
 				float nz = march.nz;
 				travelled += hitT;
-				// Diffuse lobe only, exactly like the kernel.
-				energy *= reflect[cell] * (float) Math.sqrt(scatter[cell]);
+				// Mixed specular/diffuse continuation: keep the full
+				// reflected amplitude, scale only speaker NEE by the diffuse
+				// lobe sqrt(scatter).
+				float scatterValue = Math.max(0.0f,
+					Math.min(1.0f, scatter[cell]));
+				energy *= reflect[cell];
 				if (energy < 1.0e-5f) {
 					break;
 				}
@@ -171,27 +242,47 @@ final class CpuRayTraceReference {
 				float hz = pz + dz * hitT;
 				int out = i * bounces + b;
 				float delay = travelled * metersPerBlock / SPEED_OF_SOUND;
-				float wx = hx + ox - lx;
-				float wy = hy + oy - ly;
-				float wz = hz + oz - lz;
-				float length = (float) Math.sqrt(wx * wx + wy * wy + wz * wz);
-				if (length < 1.0e-6f) {
-					length = 1.0e-6f;
+				// VBAP direction is the listener -> first hit vector, shared
+				// by every record of this ray.
+				if (b == 0) {
+					float wx = hx + ox - lx;
+					float wy = hy + oy - ly;
+					float wz = hz + oz - lz;
+					float length = (float) Math.sqrt(wx * wx + wy * wy
+						+ wz * wz);
+					if (length < 1.0e-6f) {
+						length = 1.0e-6f;
+					}
+					dDirX = wx / length;
+					dDirY = wy / length;
+					dDirZ = wz / length;
 				}
-				float dirX = wx / length;
-				float dirY = wy / length;
-				float dirZ = wz / length;
 				// Average the high-band coefficient over the whole path.
 				highSum += high[cell];
 				float highOut = highSum / (float) (b + 1);
 				int materialOut = materialId[cell];
 
-				float best = 0.0f;
-				int bestChannel = -1;
+				// Six-band path transmission: per-material reflection plus the
+				// segment's air loss. Published relative to the scalar path.
+				float segmentMeters = hitT * metersPerBlock;
+				float[] hitBands = new float[HighFrequencyBands.COUNT];
+				float invEnergy = 1.0f / energy;
+				for (int k = 0; k < HighFrequencyBands.COUNT; k++) {
+					float bandReflect = materialOut >= 0
+						&& materialOut < matBandCount
+						? matBand[materialOut * HighFrequencyBands.COUNT + k]
+						: reflect[cell];
+					bandEnergy[k] *= bandReflect * (float) Math.exp(
+						-airAlpha[k] * segmentMeters);
+					hitBands[k] = bandEnergy[k] * invEnergy;
+				}
+
+				float[] chanW = new float[CHANNELS];
+				float[] chanD = new float[CHANNELS];
 				// Next-event estimation: only the diffuse lobe connects to a
-				// speaker, and only at the deepest bounce.
-				if (b == bounces - 1) {
-					float[] chan = new float[CHANNELS];
+				// speaker. Every hit with order = b + 1 >= minOrder feeds the
+				// field; orders 1-2 belong to the exact solver in production.
+				if (b + 1 >= minOrder) {
 					float worldX = hx + ox;
 					float worldY = hy + oy;
 					float worldZ = hz + oz;
@@ -221,28 +312,39 @@ final class CpuRayTraceReference {
 							continue;
 						}
 						float pathMeters = (travelled + dist) * metersPerBlock;
-						float weight = energy * spGain[s] * cosIn
-							/ (PI * Math.max(1.0f, pathMeters));
-						chan[channel] += weight;
+						float pathSeconds = pathMeters / SPEED_OF_SOUND;
+						float weight = energy * (float) Math.sqrt(scatterValue)
+							* spGain[s] * cosIn
+							/ (PI * Math.max(1.0f, pathMeters)) * ampNorm;
+						chanW[channel] += weight;
+						chanD[channel] += weight * pathSeconds;
 					}
-					for (int c = 0; c < CHANNELS; c++) {
-						if (chan[c] > best) {
-							best = chan[c];
-							bestChannel = c;
-						}
+				}
+				float[] chanGains = new float[CHANNELS];
+				float[] chanDelays = new float[CHANNELS];
+				float best = 0.0f;
+				int bestChannel = -1;
+				for (int c = 0; c < CHANNELS; c++) {
+					chanGains[c] = chanW[c];
+					chanDelays[c] = chanW[c] > 0.0f
+						? chanD[c] / chanW[c] : 0.0f;
+					if (chanW[c] > best) {
+						best = chanW[c];
+						bestChannel = c;
 					}
 				}
 				float gain = best > 1.0e-9f ? best : 0.0f;
-				hits[out] = new CudaRayTracer.Hit(delay, dirX, dirY, dirZ,
+				hits[out] = new CudaRayTracer.Hit(delay, dDirX, dDirY, dDirZ,
 					energy, gain > 0.0f ? bestChannel : -1, gain,
-					b + 1, highOut, materialOut);
+					b + 1, highOut, materialOut, chanGains, chanDelays,
+					hitBands);
 
-				// Diffuse continuation: mirror direction + cosine-weighted
-				// offset, with the kernel's integer hash as the sample source.
+				// Mixed continuation: mirror for low scatter, cosine diffuse
+				// around the normal for high scatter.
 				float dot = dx * nx + dy * ny + dz * nz;
-				dx -= 2.0f * dot * nx;
-				dy -= 2.0f * dot * ny;
-				dz -= 2.0f * dot * nz;
+				float mirrorX = dx - 2.0f * dot * nx;
+				float mirrorY = dy - 2.0f * dot * ny;
+				float mirrorZ = dz - 2.0f * dot * nz;
 
 				float tx;
 				float ty;
@@ -295,9 +397,15 @@ final class CpuRayTraceReference {
 				float oy2 = rr * (float) Math.sin(pp);
 				float oz2 = (float) Math.sqrt(Math.max(0.0f, 1.0f - u1));
 
-				dx += tx * ox2 + bx * oy2 + nx * oz2;
-				dy += ty * ox2 + by * oy2 + ny * oz2;
-				dz += tz * ox2 + bz * oy2 + nz * oz2;
+				float diffuseX = tx * ox2 + bx * oy2 + nx * oz2;
+				float diffuseY = ty * ox2 + by * oy2 + ny * oz2;
+				float diffuseZ = tz * ox2 + bz * oy2 + nz * oz2;
+				dx = mirrorX * (1.0f - scatterValue)
+					+ diffuseX * scatterValue;
+				dy = mirrorY * (1.0f - scatterValue)
+					+ diffuseY * scatterValue;
+				dz = mirrorZ * (1.0f - scatterValue)
+					+ diffuseZ * scatterValue;
 				float nlen = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
 				if (nlen < 1.0e-6f || nlen != nlen) {
 					break;
@@ -380,9 +488,17 @@ final class CpuRayTraceReference {
 		return false;
 	}
 
-	/** True when the straight segment hits no solid cell. */
+	/** True when the straight segment hits no solid cell. Endpoints are world. */
 	private boolean segmentClear(float x0, float y0, float z0,
 								 float x1, float y1, float z1) {
+		// marchSolid walks local grid coordinates; convert both ends so a grid
+		// with a non-zero origin never tests a segment outside the volume.
+		x0 -= ox;
+		y0 -= oy;
+		z0 -= oz;
+		x1 -= ox;
+		y1 -= oy;
+		z1 -= oz;
 		float vx = x1 - x0;
 		float vy = y1 - y0;
 		float vz = z1 - z0;

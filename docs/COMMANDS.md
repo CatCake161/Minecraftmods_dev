@@ -120,6 +120,9 @@
 | `/cinema_acoustics materialeq [on\|off\|toggle]` | A3-D1 late tap 三带材质 PEQ A/B 开关：写入 `config/cinema.json` 的 `lateMaterialEq`（默认 false），打印 `effective` 与 `lateReverb` 状态。关闭时恢复旧 one-pole + mean(high) damping；开启时 late bus 使用 low shelf / mid peak / high shelf 三段 PEQ，距离 one-pole 不再含材质高频 |
 | `/cinema_acoustics wetdebug [on\|off\|toggle]` | 调试：在世界中显示所有音频 source。蓝色=direct 物理扬声器，红色=一阶/premium 反射 source，绿色=物理 wet 点，紫色=专用 LFE wet 点（每个 LFE 扬声器一个，120 Hz 低通、只收 `scatter:3`），黄/橙/品红/青=1/2/3/4 阶 wet ghost，灰色=未激活 wet 槽位。ghost/反射标记会沿方向夹到第一面墙前，避免被墙挡住；物理扬声器和 LFE 保持真实位置。只影响渲染，不改变声学 |
 | `/cinema_acoustics reloadmaterials` | 重新读取 `config/cinema-acoustic-materials.json`，清空材质 filter 缓存并使 `AcousticScene` 失效；文件缺失时生成默认 JSON。非法 JSON 会回退内置表并报错/记录日志 |
+| `/cinema_ir [seconds]` | 通过 OpenAL Soft loopback 设备离线测量当前接收器/听者位置的 IR（默认 5 s，范围 1–30 s），输出 mono 48 kHz 24-bit WAV 到 `<game>/cinema-ir/ir-<stamp>.wav`；优先 float32 loopback capture + float32 source buffer，不支持时回退 16-bit；测量后保留 **5 s** 尾音（`LoopbackIrEngine.TAIL_SECONDS=5.0`）；不经过系统 APO、不占用正在播放的硬件 context。M0 用作高频参考 |
+| `/cinema_ir export` | 用同一 OpenAL Soft loopback 输出**听者位置 mono IR**（48 kHz 24-bit）到 `<game>/cinema-ir/ir-export-<stamp>.wav`；渲染使用当前 R1 direct RIR、R2 6×N late 矩阵（含 R4 bands/连续尾）、R3 low RIR + 521 Hz LR4，后台写盘，不影响播放 |
+| `/cinema_m0 export [name] [margin]` | 导出 M0 PFFDTD 离线验证包到 `<game>/cinema-m0/<name>-<stamp>/`：`voxels.bin`（CM0V v1）、`scene.json`（听者/当前接收器附近 32 m 内的扬声器/房间诊断/三带材质）、`pffdtd/model.json`（体素固/空界面→朝空气三角面）、`pffdtd/materials.json`（11 倍频程吸声）。`margin` 默认 8（0–32），只取听者 + 接收器附近扬声器，不使用检测房间盒；只读诊断，不改变播放。流程见 [design/M0-PFFDTD-VALIDATION.md](design/M0-PFFDTD-VALIDATION.md) |
 
 ## 5. 手动 / 自动测试
 

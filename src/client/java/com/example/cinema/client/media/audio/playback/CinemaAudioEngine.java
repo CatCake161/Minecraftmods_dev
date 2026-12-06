@@ -9,6 +9,14 @@ import com.example.cinema.client.media.audio.dsp.FirBackend;
 import com.example.cinema.client.media.audio.dsp.MinimumPhaseFir;
 import com.example.cinema.client.media.audio.reflection.LateReflectionBus;
 import com.example.cinema.client.media.audio.reflection.LateReflectionSettings;
+import com.example.cinema.client.media.audio.rir.RirDirectPath;
+import com.example.cinema.client.media.audio.rir.LateRirPath;
+import com.example.cinema.client.media.audio.rir.LateTailProfile;
+import com.example.cinema.client.media.audio.rir.LegacyTapBaker;
+import com.example.cinema.client.media.audio.rir.LowFrequencyPath;
+import com.example.cinema.client.media.audio.rir.LowRirSet;
+import com.example.cinema.client.media.audio.rir.Lr4Crossover;
+import com.example.cinema.client.media.audio.rir.SpatialRir;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.openal.AL;
 import org.lwjgl.openal.AL10;
@@ -57,17 +65,63 @@ import static org.lwjgl.system.MemoryUtil.NULL;
  */
 public final class CinemaAudioEngine implements AutoCloseable {
 	public static final int SAMPLE_RATE = 48_000;
+	/** LR4 crossover between the R3 low path and the R1/R2 high path. */
+	public static final double R3_CROSSOVER_HZ = 521.0;
 	public static final int CHANNELS = 6;
+	/** Opt-in flag for the continuous-RIR direct path; default remains legacy. */
+	public static final String RIR_PROPERTY = "cinema.audio.rir";
+	/** Opt-in flag for folding the late field onto physical speakers. */
+	public static final String LATE_RIR_PROPERTY = "cinema.audio.lateRir";
+	public static final String R3_LOW_PROPERTY = "cinema.audio.r3low";
+	private static volatile boolean rirEngineEnabled =
+		Boolean.parseBoolean(System.getProperty(RIR_PROPERTY, "true"));
+	private static volatile boolean lateRirEnabled =
+		Boolean.parseBoolean(System.getProperty(LATE_RIR_PROPERTY, "true"));
+	private static volatile boolean r3LowEnabled =
+		Boolean.parseBoolean(System.getProperty(R3_LOW_PROPERTY, "true"));
+
+	public static boolean rirEngineEnabled() {
+		return rirEngineEnabled;
+	}
+
+	/** Runtime toggle for the in-game debug command; applies on the next block. */
+	public static void setRirEngineEnabled(boolean enabled) {
+		rirEngineEnabled = enabled;
+	}
+
+	public static boolean lateRirEnabled() {
+		return lateRirEnabled;
+	}
+
+	public static void setLateRirEnabled(boolean enabled) {
+		lateRirEnabled = enabled;
+	}
+
+	public static boolean r3LowEnabled() {
+		return r3LowEnabled;
+	}
+
+	public static void setR3LowEnabled(boolean enabled) {
+		r3LowEnabled = enabled;
+	}
 	/**
 	 * Direct sources present in the default virtual 5.1 layout. The actual
 	 * count is dynamic and may be larger when one channel drives several
-	 * physical speakers; see {@link #directSourceChannels}.
+	 * physical speakers; see {@link #directSourceCount()} and
+	 * {@link #setChannelLayout(int[], float[][], float[], MinimumPhaseFir[],
+	 * float[], float[], float[])}.
 	 */
 	private static final int DEFAULT_DIRECT_SOURCES = CHANNELS;
 	private static final int BUFFER_COUNT = 4;
 	/** Small queue blocks keep FIR updates within ~170 ms of playback. */
 	private static final int BLOCK_FRAMES = 2_048;
 	private static final float BASE_GAIN = 0.65f;
+	/**
+	 * Fixed gain between the receiver master volume and the per-source gain.
+	 * Exposed read-only so offline measurement tools can reproduce the engine's
+	 * unity-volume operating point without duplicating the value.
+	 */
+	public static final float OUTPUT_BASE_GAIN = BASE_GAIN;
 	/** Receiver master-volume ceiling: +18 dB. */
 	private static final float MAX_MASTER_GAIN =
 		(float) Math.pow(10.0, 18.0 / 20.0);
@@ -84,6 +138,7 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	 */
 	private static final int WET_SOURCES = LateReflectionBus.MAX_OUTPUT_CHANNELS;
 	public static final int MAX_WET_SOURCES = WET_SOURCES;
+	public static final double LATE_RIR_FRAMES_SECONDS = 1.50;
 	/**
 	 * Hard per-engine OpenAL source budget. Real speaker sources are reserved
 	 * first, the wet point pool is part of the reservation, and the remainder
@@ -133,10 +188,14 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	 */
 	private static final int RAW_HISTORY_FRAMES = 262_144;
 	private static final int RAW_HISTORY_MASK = RAW_HISTORY_FRAMES - 1;
-	/** Order-2/3/4 geometric late bus: ~5.46 s history and 512 taps. */
+	/** Order-2/3/4 geometric late bus: ~5.46 s history and 1024 taps. */
 	private static final int LATE_BUS_HISTORY_FRAMES = 262_144;
-	/** Maximum taps the geometric late bus renders. */
-	public static final int LATE_BUS_MAX_TAPS = 512;
+	/**
+	 * Maximum taps the geometric late bus renders. 1024 matches the raised
+	 * RT candidate budget; the audio-thread cost is linear in the tap count, so
+	 * 512 -> 1024 doubles it until the DSP taps move to CUDA.
+	 */
+	public static final int LATE_BUS_MAX_TAPS = 1_024;
 	/** Dedicated LFE wet send low-pass; keeps mid/high out of the subwoofer. */
 	private static final double WET_LFE_LOWPASS_HZ = 120.0;
 	/** 30 ms fade-in/out for reflection tap appearance and disappearance. */
@@ -183,6 +242,7 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	private final java.util.concurrent.atomic.AtomicBoolean threadStarted = new java.util.concurrent.atomic.AtomicBoolean();
 	private volatile boolean resetRequested;
 	private volatile boolean flushRequested;
+	private volatile boolean rirResetRequested;
 	private volatile double resetStartPts;
 	private volatile java.util.concurrent.CountDownLatch resetDone;
 
@@ -198,7 +258,9 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	@SuppressWarnings("unchecked")
 	private final Deque<Integer>[] wetFreeBuffers = new Deque[WET_SOURCES];
 	private boolean wetSourcesAllocated;
-	private volatile int wetPointCount;
+	/** Audio-thread copy of the published wet point count. */
+	private int wetPointCount;
+	/** Audio-thread copy of the published wet point positions. */
 	private float[][] wetPointPositions = new float[0][];
 	/** Geometric order-2/3/4 late path. Audio-thread only. */
 	private final LateReflectionBus lateBus = new LateReflectionBus(SAMPLE_RATE,
@@ -207,12 +269,16 @@ public final class CinemaAudioEngine implements AutoCloseable {
 		new float[LateReflectionBus.CHANNELS][BLOCK_FRAMES];
 	private final float[][] lateBusOutput =
 		new float[LateReflectionBus.MAX_OUTPUT_CHANNELS][BLOCK_FRAMES];
-	private volatile List<LateReflectionBus.Tap> lateReflectionTargets = List.of();
+	/**
+	 * Immutable late-tap snapshot. One volatile reference publishes the tap
+	 * list together with the playback acceptance limits, so the audio thread
+	 * never applies taps from one update with the limits of another.
+	 */
+	private volatile TapState lateTaps = TapState.EMPTY;
 	private volatile List<DebugSource> debugSources = List.of();
 	private long lastDebugSourceMillis;
-	private volatile float[][] wetLayoutPositions = new float[0][];
-	private volatile int wetLayoutPointCount;
-	private volatile int[] wetLayoutLfeIndices = new int[0];
+	/** Immutable wet-output layout snapshot published by the client thread. */
+	private volatile WetState wetLayout = WetState.EMPTY;
 	private final AtomicInteger wetLayoutVersion = new AtomicInteger();
 	private int appliedWetLayoutVersion = -1;
 	private int[] wetLfeIndices = new int[0];
@@ -222,8 +288,6 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	private final Biquad wetLfeFilter = Biquad.lowPass(WET_LFE_LOWPASS_HZ,
 		Biquad.DEFAULT_Q, SAMPLE_RATE);
 	private final float[] wetLfeScratch = new float[BLOCK_FRAMES];
-	private volatile double lateTapMaxDelaySeconds = lateBusMaxDelaySeconds();
-	private volatile float lateTapMinGain;
 	private final AtomicInteger lateReflectionVersion = new AtomicInteger();
 	private int appliedLateReflectionVersion = -1;
 	private volatile LateReflectionSettings lateSettings = LateReflectionSettings.OFF;
@@ -231,6 +295,8 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	private int appliedLateSettingsVersion = -1;
 	private float wetTrimGain;
 	private float appliedWetGain = Float.NaN;
+	/** Unified-matrix trim; the bake is calibrated, so default is unity. */
+	private float appliedLateMatrixGain = 1.0f;
 	private int appliedWetPointCount = -1;
 	private boolean float32Buffers;
 	private final DoubleBuffer latencyQuery = BufferUtils.createDoubleBuffer(2);
@@ -247,8 +313,15 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	private int directPeakIndex;
 	private final float[][] wetPeakHistory = new float[WET_SOURCES][BUFFER_COUNT];
 	private int wetPeakIndex;
-	/** Output channel fed by each direct source; set from the current layout. */
-	private volatile int[] directSourceChannels = new int[0];
+	/**
+	 * Immutable direct-source layout snapshot published by the client thread.
+	 * Replacing this one reference publishes channels, positions, gains,
+	 * filters, occlusion/late sends and delays atomically, so the audio thread
+	 * never mixes fields from two different layout updates.
+	 */
+	private volatile DirectLayout directLayout = DirectLayout.EMPTY;
+	/** Last layout snapshot applied by the audio thread; audio-thread only. */
+	private DirectLayout appliedLayout = DirectLayout.EMPTY;
 	private final float[] predictedPeaks = new float[CHANNELS];
 	private final float[] directTargets = new float[MAX_DIRECT_SOURCES];
 	private float wetNextTarget;
@@ -258,24 +331,38 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	private volatile double limiterReleaseSeconds = OutputLimiter.RELEASE_SECONDS;
 	private float appliedLimiterGain = Float.NaN;
 	private final AtomicInteger layoutVersion = new AtomicInteger();
-	private volatile float[][] channelPositions = new float[0][];
 	private final float[][] renderedPositions = defaultRenderedPositions();
 	private final double[] slerpScratch = new double[3];
 	private long lastPositionUpdateNanos;
 	private double appliedMetersPerBlock = Double.NaN;
-	private volatile float[] channelGains = new float[0];
-	private volatile float[] channelLateSendGains = new float[0];
-	private volatile MinimumPhaseFir[] channelFilters = new MinimumPhaseFir[0];
-	private volatile float[] channelOcclusionGains = new float[0];
-	/**
-	 * Extra propagation delay per direct source, in seconds, relative to the
-	 * nearest speaker. The earliest direct sound stays at media time t=0 so the
-	 * A/V offset does not change; every other speaker is delayed by its extra
-	 * flight time. Reflections add the same offset, so their relative timing to
-	 * the direct sound of the same speaker is unchanged.
-	 */
-	private volatile float[] channelDelays = new float[0];
 	private final FirBackend firBackend;
+	private volatile RirDirectPath rirDirectPath;
+	private volatile LateRirPath lateRirPath;
+	private final float[][] lateRirOutput =
+		new float[LateReflectionBus.MAX_OUTPUT_CHANNELS][BLOCK_FRAMES];
+	private volatile LowFrequencyPath lowFrequencyPath;
+	private volatile float r3LowGain = 1.0f;
+	/** No-low band-level calibration; independent from the user low trim. */
+	private volatile float lowCalibrationGain = 1.0f;
+	private Lr4Crossover directCrossover;
+	private Lr4Crossover lateCrossover;
+	private Lr4Crossover lowPathCrossover;
+	private float[][] directMatrix;
+	private float[][] directHigh;
+	private float[][] directLowScratch;
+	private float[][] lowFiltered;
+	private float[][] lowDiscard;
+	private float[][] lateMatrix;
+	private float[][] lateHigh;
+	private float[][] lateLowScratch;
+	private float[][] lowInput;
+	private float[][] lowOutput;
+	private float[] r3Silence;
+	private int r3PathChannels = -1;
+	private final float[][] rirDirectInput =
+		new float[MAX_DIRECT_SOURCES][BLOCK_FRAMES];
+	private final float[][] rirDirectOutput =
+		new float[MAX_DIRECT_SOURCES][BLOCK_FRAMES];
 	/** Smoothed/current and target direct delay in frames (audio thread only). */
 	private final double[] directDelayFrames = new double[MAX_DIRECT_SOURCES];
 	private final double[] directTargetDelayFrames = new double[MAX_DIRECT_SOURCES];
@@ -287,6 +374,8 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	private final float[] renderedLateSendGains = defaultMaxGains();
 	private final float[] renderedOcclusionGains = defaultMaxGains();
 	private int appliedLayoutVersion = -1;
+	private boolean appliedRirEnabled = rirEngineEnabled;
+	private boolean appliedLateRirEnabled = lateRirEnabled;
 	private long lastGainUpdateNanos;
 	private final ReflectionSlot[] reflectionSlots =
 		new ReflectionSlot[MAX_REFLECTION_SOURCES];
@@ -304,6 +393,7 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	private int appliedReflectionVersion = -1;
 	private volatile double audiblePts;
 	private volatile double latencySeconds;
+	private volatile double lateDspNanos;
 	private volatile long scheduledStartSystemNanos;
 	private double lastEndPts;
 	private ALCapabilities previousProcessCaps;
@@ -314,8 +404,16 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	private boolean ownsDevice;
 
 	public CinemaAudioEngine() {
-		firBackend = FirBackend.create(
-			MAX_DIRECT_SOURCES + MAX_REFLECTION_SOURCES, BLOCK_FRAMES, 4096);
+		this(FirBackend.create(
+			MAX_DIRECT_SOURCES + MAX_REFLECTION_SOURCES, BLOCK_FRAMES, 4096));
+	}
+
+	/**
+	 * Test seam: injects the FIR backend so backend lifetime can be asserted
+	 * without an OpenAL device. Production code uses the public constructor.
+	 */
+	CinemaAudioEngine(FirBackend firBackend) {
+		this.firBackend = firBackend;
 		for (int i = 0; i < MAX_DIRECT_SOURCES; i++) {
 			freeBuffers[i] = new ArrayDeque<>(BUFFER_COUNT);
 			appliedGains[i] = Float.NaN;
@@ -451,8 +549,19 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	 * the final mix below its ceiling instead of hard-clipping.
 	 */
 	public void setMasterGain(float volume, boolean muted) {
-		masterGain = Math.max(0.0f, Math.min(MAX_MASTER_GAIN, volume));
+		masterGain = Float.isFinite(volume)
+			? Math.max(0.0f, Math.min(MAX_MASTER_GAIN, volume)) : 0.0f;
 		masterMuted = muted;
+	}
+
+	/** Receiver volume currently applied by the mixer, as linear amplitude. */
+	public float masterGainLinear() {
+		return masterGain;
+	}
+
+	/** Whether the mixer is currently muted by the receiver. */
+	public boolean masterMuted() {
+		return masterMuted;
 	}
 
 	/**
@@ -566,17 +675,13 @@ public final class CinemaAudioEngine implements AutoCloseable {
 			nextDelays[i] = Float.isFinite(delay)
 				? (float) Math.max(0.0, Math.min(maxDelay, delay)) : 0.0f;
 		}
-		if (sameLayout(nextChannels, nextPositions, nextGains, nextFilters,
-			nextOcclusionGains, nextLateSendGains, nextDelays)) {
+		DirectLayout next = new DirectLayout(nextChannels, nextPositions,
+			nextGains, nextFilters, nextOcclusionGains, nextLateSendGains,
+			nextDelays);
+		if (sameLayout(next)) {
 			return;
 		}
-		directSourceChannels = nextChannels;
-		channelPositions = nextPositions;
-		channelGains = nextGains;
-		channelFilters = nextFilters;
-		channelOcclusionGains = nextOcclusionGains;
-		channelLateSendGains = nextLateSendGains;
-		channelDelays = nextDelays;
+		directLayout = next;
 		layoutVersion.incrementAndGet();
 	}
 
@@ -589,17 +694,22 @@ public final class CinemaAudioEngine implements AutoCloseable {
 		return channels;
 	}
 
-	private boolean sameLayout(int[] sourceChannels, float[][] positions,
-							   float[] gains, MinimumPhaseFir[] filters,
-							   float[] occlusionGains, float[] lateSendGains,
-							   float[] delays) {
-		float[][] currentPositions = channelPositions;
-		float[] currentGains = channelGains;
-		MinimumPhaseFir[] currentFilters = channelFilters;
-		float[] currentOcclusionGains = channelOcclusionGains;
-		float[] currentLateSendGains = channelLateSendGains;
-		float[] currentDelays = channelDelays;
-		int[] currentChannels = directSourceChannels;
+	private boolean sameLayout(DirectLayout next) {
+		DirectLayout current = directLayout;
+		int[] sourceChannels = next.channels();
+		float[][] positions = next.positions();
+		float[] gains = next.gains();
+		MinimumPhaseFir[] filters = next.filters();
+		float[] occlusionGains = next.occlusionGains();
+		float[] lateSendGains = next.lateSendGains();
+		float[] delays = next.delays();
+		float[][] currentPositions = current.positions();
+		float[] currentGains = current.gains();
+		MinimumPhaseFir[] currentFilters = current.filters();
+		float[] currentOcclusionGains = current.occlusionGains();
+		float[] currentLateSendGains = current.lateSendGains();
+		float[] currentDelays = current.delays();
+		int[] currentChannels = current.channels();
 		if (sourceChannels.length != currentChannels.length
 			|| positions.length != currentPositions.length) {
 			return false;
@@ -687,6 +797,17 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	 */
 	public void setLateReflectionTaps(List<LateReflectionBus.Tap> taps,
 									  double maxDelaySeconds, float minGain) {
+		setLateReflectionTaps(taps, maxDelaySeconds, minGain, null);
+	}
+
+	/**
+	 * Publishes the tap set together with the optional per-input, per-band EDR
+	 * tail profile. The profile is only used by the late RIR composer; the
+	 * discrete late bus ignores it.
+	 */
+	public void setLateReflectionTaps(List<LateReflectionBus.Tap> taps,
+									  double maxDelaySeconds, float minGain,
+									  LateTailProfile tailProfile) {
 		List<LateReflectionBus.Tap> next;
 		if (taps == null || taps.isEmpty()) {
 			next = List.of();
@@ -702,14 +823,15 @@ public final class CinemaAudioEngine implements AutoCloseable {
 		double delay = Double.isFinite(maxDelaySeconds)
 			? Math.max(0.0, maxDelaySeconds) : lateBusMaxDelaySeconds();
 		float floor = Float.isNaN(minGain) ? 0.0f : Math.max(0.0f, minGain);
-		boolean limitsChanged = Math.abs(floor - lateTapMinGain) > 1.0e-4f
-			|| Math.abs(delay - lateTapMaxDelaySeconds) > 1.0e-3;
-		lateTapMaxDelaySeconds = delay;
-		lateTapMinGain = floor;
-		if (next.equals(lateReflectionTargets) && !limitsChanged) {
+		LateTailProfile profile = tailProfile;
+		TapState current = lateTaps;
+		boolean limitsChanged = Math.abs(floor - current.minGain()) > 1.0e-4f
+			|| Math.abs(delay - current.maxDelaySeconds()) > 1.0e-3;
+		if (next.equals(current.taps()) && !limitsChanged
+			&& java.util.Objects.equals(profile, current.tailProfile())) {
 			return;
 		}
-		lateReflectionTargets = next;
+		lateTaps = new TapState(next, delay, floor, profile);
 		lateReflectionVersion.incrementAndGet();
 	}
 
@@ -742,14 +864,13 @@ public final class CinemaAudioEngine implements AutoCloseable {
 				? new float[]{position[0], position[1], position[2]}
 				: DEFAULT_WET_POSITION;
 		}
-		if (count == wetLayoutPointCount
-			&& java.util.Arrays.equals(lfe, wetLayoutLfeIndices)
-			&& samePositions(next, wetLayoutPositions)) {
+		WetState current = wetLayout;
+		if (count == current.count()
+			&& java.util.Arrays.equals(lfe, current.lfe())
+			&& samePositions(next, current.positions())) {
 			return;
 		}
-		wetLayoutPositions = next;
-		wetLayoutPointCount = count;
-		wetLayoutLfeIndices = lfe;
+		wetLayout = new WetState(count, next, lfe);
 		wetLayoutVersion.incrementAndGet();
 	}
 
@@ -814,6 +935,113 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	/** Current allocated direct-source count (one per active physical speaker). */
 	public int directSourceCount() {
 		return directSourceCount;
+	}
+
+	/** Immutable snapshot for {@code /cinema_rir}. */
+	public record RirDiagnostics(boolean enabled, boolean active, int channels,
+								 int blockFrames, int latencyFrames,
+								 int kernelFrames, int partitions,
+								 String solverId, long roomVersion,
+								 long speakerVersion, long processedBlocks,
+								 double averageBlockMillis,
+								 double corePercent,
+								 double lateBlockMillis,
+								 double lateCorePercent,
+								 boolean lateRirActive,
+								 long lateRirBlocks) {
+	}
+
+	public RirDiagnostics rirDiagnostics() {
+		RirDirectPath path = rirDirectPath;
+		RirDirectPath.PreparedInfo info = path == null ? null
+			: path.preparedInfo();
+		LateRirPath latePath = lateRirPath;
+		boolean lateRirActive = latePath != null && latePath.ready();
+		long lateRirBlocks = latePath == null ? 0L
+			: latePath.processedBlocks();
+		double lateMillis = lateDspNanos / 1.0e6;
+		double lateCore = lateDspNanos / 1.0e9
+			/ (BLOCK_FRAMES / (double) SAMPLE_RATE) * 100.0;
+		if (info == null) {
+			return new RirDiagnostics(rirEngineEnabled, false, 0, BLOCK_FRAMES,
+				0, 0, 0, "", 0L, 0L, 0L, 0.0, 0.0, lateMillis, lateCore,
+				lateRirActive, lateRirBlocks);
+		}
+		return new RirDiagnostics(rirEngineEnabled, info.channels() > 0,
+			info.channels(), BLOCK_FRAMES, 0, info.frames(), info.partitions(),
+			info.solverId(), info.roomVersion(), info.speakerVersion(),
+			path.processedBlocks(), path.averageBlockMillis(),
+			path.corePercent(SAMPLE_RATE), lateMillis, lateCore,
+			lateRirActive, lateRirBlocks);
+	}
+
+	/** Clears the direct RIR history without rebuilding the kernels. */
+	public void resetRirDirect() {
+		rirResetRequested = true;
+	}
+
+	/** Debug summary of the late-RIR worker state. */
+	public String lateRirStatus() {
+		LateRirPath path = lateRirPath;
+		if (path == null) {
+			return "absent";
+		}
+		return String.format(java.util.Locale.ROOT,
+			"ready=%s baking=%s requests=%d bakes=%d error=%s",
+			path.ready(), path.baking(), path.requestCount(),
+			path.bakeCount(), path.lastError().isEmpty() ? "-"
+				: path.lastError());
+	}
+
+	/** Installs a per-source low RIR set and enables the R3 low path. */
+	public void setLowRirSet(LowRirSet set) {
+		if (set == null || set.entries().isEmpty()) {
+			lowFrequencyPath = null;
+			r3LowEnabled = false;
+			return;
+		}
+		int count = Math.min(MAX_DIRECT_SOURCES, set.entries().size());
+		LowFrequencyPath path = new LowFrequencyPath(count, SAMPLE_RATE,
+			BLOCK_FRAMES, 5.0);
+		path.setPending(path.prepare(set));
+		lowFrequencyPath = path;
+		r3PathChannels = -1;
+		r3LowEnabled = true;
+		lowCalibrationGain = 1.0f;
+		CinemaLog.info(CinemaLog.AUDIO,
+			"R3 low path loaded: {} sources, shift {} frames, {} frames",
+			count, path.globalShift(), path.preparedFrames());
+	}
+
+	public void setR3LowGainDb(float db) {
+		float gain = (float) Math.pow(10.0,
+			Math.max(-24.0, Math.min(24.0, db)) / 20.0);
+		r3LowGain = gain;
+	}
+
+	/** Linear R3 low gain, for the offline IR renderer. */
+	public float r3LowGainLinear() {
+		return r3LowGain;
+	}
+
+	public void setLowCalibrationGain(float gain) {
+		lowCalibrationGain = Float.isFinite(gain)
+			? Math.max(0.01f, Math.min(1_000.0f, gain)) : 1.0f;
+	}
+
+	public float lowCalibrationGainLinear() {
+		return lowCalibrationGain;
+	}
+
+	public String lowFrequencyStatus() {
+		LowFrequencyPath path = lowFrequencyPath;
+		if (path == null) {
+			return "none";
+		}
+		return String.format(java.util.Locale.ROOT,
+			"enabled=%s channels=%d shift=%d frames=%d gain=%.2f cal=%.2f",
+			r3LowEnabled, path.channels(), path.globalShift(),
+			path.preparedFrames(), r3LowGain, lowCalibrationGain);
 	}
 
 	/** Current allocated reflection-source count. */
@@ -1106,8 +1334,23 @@ public final class CinemaAudioEngine implements AutoCloseable {
 
 			setupSources();
 			firBackend.prewarm();
+			boolean pumpFailureLogged = false;
 			while (running.get()) {
-				pump();
+				try {
+					pump();
+				} catch (Throwable t) {
+					// A transient OpenAL/device error (for example a failed
+					// query on a device that is closing) must not kill the
+					// audio thread for the rest of the session. Log the first
+					// failure with its stack trace and keep pumping; the loop
+					// keeps the last published clock and resumes when the
+					// context works again.
+					if (!pumpFailureLogged) {
+						pumpFailureLogged = true;
+						CinemaLog.warn(CinemaLog.AUDIO,
+							"audio pump failed; keeping the audio thread alive", t);
+					}
+				}
 				Thread.sleep(5);
 			}
 		} catch (InterruptedException ignored) {
@@ -1116,6 +1359,14 @@ public final class CinemaAudioEngine implements AutoCloseable {
 			CinemaLog.error(CinemaLog.AUDIO, "engine failed", t);
 		} finally {
 			cleanup();
+			if (lateRirPath != null) {
+				lateRirPath.close();
+				lateRirPath = null;
+			}
+			// The backend lifecycle is owned by the thread: reset()/flush()
+			// only reset its state, so closing here (and only here) is what
+			// makes a later restart create a fresh backend.
+			firBackend.close();
 			// Never replace Minecraft's process-wide OpenAL context/capabilities.
 			if (threadLocalContext) {
 				EXTThreadLocalContext.alcSetThreadContext(NULL);
@@ -1452,11 +1703,13 @@ public final class CinemaAudioEngine implements AutoCloseable {
 
 	private void applyChannelLayout() {
 		int version = layoutVersion.get();
-		int[] mappings = directSourceChannels;
-		float[][] positions = channelPositions;
-		MinimumPhaseFir[] filters = channelFilters;
-		float[] occlusionGains = channelOcclusionGains;
-		float[] lateSendGains = channelLateSendGains;
+		DirectLayout layout = directLayout;
+		appliedLayout = layout;
+		int[] mappings = layout.channels();
+		float[][] positions = layout.positions();
+		MinimumPhaseFir[] filters = layout.filters();
+		float[] occlusionGains = layout.occlusionGains();
+		float[] lateSendGains = layout.lateSendGains();
 		int desired = Math.min(MAX_DIRECT_SOURCES, Math.max(0,
 			Math.min(mappings.length, positions.length)));
 		int previousCount = directSourceCount;
@@ -1489,7 +1742,20 @@ public final class CinemaAudioEngine implements AutoCloseable {
 				appliedGains[i] = Float.NaN;
 			}
 		}
-		float[] delays = channelDelays;
+		if (rirEngineEnabled) {
+			List<MinimumPhaseFir> rirFilters = new ArrayList<>(count);
+			for (int i = 0; i < count; i++) {
+				MinimumPhaseFir filter = i < filters.length
+					? filters[i] : MinimumPhaseFir.FLAT;
+				rirFilters.add(filter == null
+					? MinimumPhaseFir.FLAT : filter);
+			}
+			if (rirDirectPath == null) {
+				rirDirectPath = new RirDirectPath(SAMPLE_RATE, BLOCK_FRAMES);
+			}
+			rirDirectPath.update(rirFilters);
+		}
+		float[] delays = layout.delays();
 		for (int i = 0; i < count; i++) {
 			double target = directDelayFramesFor(
 				delays != null && i < delays.length ? delays[i] : 0.0f);
@@ -1516,6 +1782,10 @@ public final class CinemaAudioEngine implements AutoCloseable {
 				"direct sources {} -> {} (total budget: {} direct + {} reflection + {} wet)",
 				previousCount, count, directSourceCount, reflectionSourceBudget,
 				WET_SOURCES);
+		}
+		if (lateRirEnabled) {
+			lateBus.setOutputCount(Math.min(directSourceCount,
+				LateReflectionBus.MAX_OUTPUT_CHANNELS));
 		}
 		appliedLayoutVersion = version;
 	}
@@ -1552,7 +1822,7 @@ public final class CinemaAudioEngine implements AutoCloseable {
 		// A stalled audio thread can leave a large dt; never let one update
 		// jump more than a quarter of the remaining arc/radius.
 		alpha = Math.min(0.25, alpha);
-		float[][] target = channelPositions;
+		float[][] target = appliedLayout.positions();
 		for (int source = 0; source < directSourceCount; source++) {
 			if (sources[source] == 0 || source >= target.length) {
 				continue;
@@ -1592,7 +1862,7 @@ public final class CinemaAudioEngine implements AutoCloseable {
 		lastDebugSourceMillis = now;
 		List<DebugSource> next = new ArrayList<>(
 			directSourceCount + reflectionSourceBudget);
-		int[] mappings = directSourceChannels;
+		int[] mappings = appliedLayout.channels();
 		for (int index = 0; index < directSourceCount; index++) {
 			if (sources[index] == 0) {
 				continue;
@@ -1722,7 +1992,7 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	}
 
 	private void snapSourcePositions() {
-		float[][] target = channelPositions;
+		float[][] target = appliedLayout.positions();
 		for (int source = 0; source < directSourceCount; source++) {
 			if (sources[source] == 0 || source >= target.length) {
 				continue;
@@ -1787,11 +2057,19 @@ public final class CinemaAudioEngine implements AutoCloseable {
 		}
 		double alpha = Math.min(0.25,
 			1.0 - Math.exp(-dt / GAIN_SMOOTHING_SECONDS));
-		float master = masterMuted ? 0.0f : BASE_GAIN * masterGain;
-		float[] gains = channelGains;
-		float[] lateSendGains = channelLateSendGains;
-		float[] occlusionGains = channelOcclusionGains;
-		int[] mappings = directSourceChannels;
+		// Keep the fixed base gain and the receiver volume separate: the
+		// limiter normalizes the scene at the fixed gain, then volume/mute is
+		// applied after it, so turning the knob down always turns the output
+		// down instead of making the limiter compensate.
+		float fixedGain = BASE_GAIN;
+		float volume = masterMuted ? 0.0f : masterGain;
+		if (!Float.isFinite(volume)) {
+			volume = 0.0f;
+		}
+		float[] gains = appliedLayout.gains();
+		float[] lateSendGains = appliedLayout.lateSendGains();
+		float[] occlusionGains = appliedLayout.occlusionGains();
+		int[] mappings = appliedLayout.channels();
 		Arrays.fill(predictedPeaks, 0.0f);
 		for (int i = 0; i < directSourceCount; i++) {
 			if (sources[i] == 0 || i >= mappings.length) {
@@ -1818,7 +2096,7 @@ public final class CinemaAudioEngine implements AutoCloseable {
 				sourceGain = 0.0f;
 			}
 			renderedChannelGains[i] = sourceGain;
-			directTargets[i] = master * sourceGain;
+			directTargets[i] = fixedGain * sourceGain;
 			if (!Float.isFinite(directTargets[i])) {
 				directTargets[i] = 0.0f;
 			}
@@ -1826,9 +2104,10 @@ public final class CinemaAudioEngine implements AutoCloseable {
 			predictedPeaks[channel] += directPeak(i) * directTargets[i];
 		}
 		// Reflection taps already carry their own 1/max(L,1), material,
-		// speaker trim and on-axis EQ in targetGain. Only the receiver master
-		// gain is added here; applying the direct-path distance gain again
-		// would double-attenuate every tap.
+		// speaker trim and on-axis EQ in targetGain. Only the fixed base gain
+		// is added here; the receiver volume is applied after the limiter.
+		// Applying the direct-path distance gain again would double-attenuate
+		// every tap.
 		for (ReflectionSlot slot : reflectionSlots) {
 			if (slot == null) {
 				continue;
@@ -1838,18 +2117,18 @@ public final class CinemaAudioEngine implements AutoCloseable {
 				continue;
 			}
 			slot.gain += (slot.targetGain - slot.gain) * (float) alpha;
-			slot.nextTarget = master * slot.gain;
+			slot.nextTarget = fixedGain * slot.gain;
 			if (!Float.isFinite(slot.nextTarget)) {
 				slot.nextTarget = 0.0f;
 			}
 			predictedPeaks[slot.channel] += slot.peak() * slot.nextTarget;
 		}
-		// The send carries speaker trim/distance/occlusion but not the receiver
-		// master. The receiver master is applied through the wet source AL_GAIN
-		// so volume/mute also affect already queued blocks on the next mixer
-		// update. There is no user late trim: the wet level comes from room
-		// calibration. AL_MAX_GAIN stays raised to 64 for the extended receiver
-		// range, and the output limiter scales this path like direct/reflection.
+		// The send carries speaker trim/distance/occlusion but not the fixed
+		// base or the receiver volume. Both are applied through the wet source
+		// AL_GAIN after the limiter, so volume/mute also affect already queued
+		// blocks on the next mixer update. There is no user late trim: the wet
+		// level comes from room calibration. AL_MAX_GAIN stays raised to 64 for
+		// the extended receiver range.
 		LateReflectionSettings settings = lateSettings;
 		float lateGain = settings.enabled()
 			? (float) Math.pow(10.0, settings.wetGainDb() / 20.0) : 0.0f;
@@ -1857,7 +2136,7 @@ public final class CinemaAudioEngine implements AutoCloseable {
 		if (!Float.isFinite(wetTrimGain)) {
 			wetTrimGain = 0.0f;
 		}
-		float wetTarget = master * wetTrimGain;
+		float wetTarget = fixedGain * wetTrimGain;
 		if (!Float.isFinite(wetTarget)) {
 			wetTarget = 0.0f;
 		}
@@ -1870,8 +2149,12 @@ public final class CinemaAudioEngine implements AutoCloseable {
 		for (float peak : predictedPeaks) {
 			predictedPeak = Math.max(predictedPeak, peak + wetPeakSum);
 		}
+		// Above unity the receiver boost still has to fit under the ceiling.
+		// Below unity the limiter works on the fixed-gain scene so the knob
+		// remains a real volume control instead of a constant-loudness pad.
+		float limiterPeak = predictedPeak * Math.max(1.0f, volume);
 		limiterGain = OutputLimiter.advance(limiterGain,
-			OutputLimiter.targetGain(predictedPeak, limiterCeilingDb,
+			OutputLimiter.targetGain(limiterPeak, limiterCeilingDb,
 				limiterEnabled), dt, limiterReleaseSeconds);
 		boolean limiterChanged = Float.isNaN(appliedLimiterGain)
 			|| Math.abs(limiterGain - appliedLimiterGain) >= 0.0001f;
@@ -1880,7 +2163,7 @@ public final class CinemaAudioEngine implements AutoCloseable {
 			if (sources[i] == 0) {
 				continue;
 			}
-			float target = directTargets[i] * limiter;
+			float target = directTargets[i] * volume * limiter;
 			if (!Float.isFinite(target)) {
 				target = 0.0f;
 			}
@@ -1894,7 +2177,7 @@ public final class CinemaAudioEngine implements AutoCloseable {
 			if (slot == null) {
 				continue;
 			}
-			float target = slot.nextTarget * limiter;
+			float target = slot.nextTarget * volume * limiter;
 			if (!Float.isFinite(target)) {
 				target = 0.0f;
 			}
@@ -1904,18 +2187,25 @@ public final class CinemaAudioEngine implements AutoCloseable {
 				alSourcef(slot.source, AL_GAIN, target);
 			}
 		}
-		float wetApplied = wetNextTarget * limiter;
+		float wetApplied = wetNextTarget * volume * limiter;
 		if (!Float.isFinite(wetApplied)) {
 			wetApplied = 0.0f;
 		}
-		if (wetSourcesAllocated && (limiterChanged || Float.isNaN(appliedWetGain)
+		float matrixApplied = settings.enabled()
+			? (float) Math.pow(10.0, settings.lateMatrixGainDb() / 20.0) : 0.0f;
+		appliedLateMatrixGain = Float.isFinite(matrixApplied)
+			? matrixApplied : 0.0f;
+		boolean wetGainActive = wetSourcesAllocated || lateRirEnabled;
+		if (wetGainActive && (limiterChanged || Float.isNaN(appliedWetGain)
 			|| wetPointCount != appliedWetPointCount
 			|| Math.abs(wetApplied - appliedWetGain) >= 0.0005f)) {
 			appliedWetGain = wetApplied;
 			appliedWetPointCount = wetPointCount;
-			for (int channel = 0; channel < WET_SOURCES; channel++) {
-				alSourcef(wetSources[channel], AL_GAIN,
-					channel < wetPointCount ? wetApplied : 0.0f);
+			if (wetSourcesAllocated) {
+				for (int channel = 0; channel < WET_SOURCES; channel++) {
+					alSourcef(wetSources[channel], AL_GAIN,
+						channel < wetPointCount ? wetApplied : 0.0f);
+				}
 			}
 		}
 		appliedLimiterGain = limiter;
@@ -1979,7 +2269,12 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	private void applyLateReflectionSettings() {
 		int version = lateSettingsVersion.get();
 		boolean enabled = lateSettings.enabled();
-		if (enabled && !wetSourcesAllocated) {
+		if (lateRirEnabled && wetSourcesAllocated) {
+			releaseWetSources();
+			resizeReflectionPool(
+				computeReflectionSourceBudget(directSourceCount, 0));
+		}
+		if (enabled && !lateRirEnabled && !wetSourcesAllocated) {
 			// Shrink the reflection pool before allocating the wet sources so
 			// the combined source count never exceeds the hard budget.
 			resizeReflectionPool(computeReflectionSourceBudget(
@@ -1990,6 +2285,9 @@ public final class CinemaAudioEngine implements AutoCloseable {
 			resizeReflectionPool(
 				computeReflectionSourceBudget(directSourceCount, 0));
 		}
+		if (enabled && lateRirEnabled) {
+			ensureLateRirPath();
+		}
 		appliedLateSettingsVersion = version;
 	}
 
@@ -1998,13 +2296,14 @@ public final class CinemaAudioEngine implements AutoCloseable {
 		if (version == appliedWetLayoutVersion) {
 			return;
 		}
-		wetPointCount = wetLayoutPointCount;
-		wetPointPositions = wetLayoutPositions;
-		if (!java.util.Arrays.equals(wetLfeIndices, wetLayoutLfeIndices)) {
+		WetState next = wetLayout;
+		wetPointCount = next.count();
+		wetPointPositions = next.positions();
+		if (!java.util.Arrays.equals(wetLfeIndices, next.lfe())) {
 			java.util.Arrays.fill(wetLfeState1, 0.0);
 			java.util.Arrays.fill(wetLfeState2, 0.0);
 		}
-		wetLfeIndices = wetLayoutLfeIndices;
+		wetLfeIndices = next.lfe();
 		java.util.Arrays.fill(wetLfeMask, false);
 		for (int index : wetLfeIndices) {
 			if (index >= 0 && index < wetLfeMask.length) {
@@ -2014,19 +2313,81 @@ public final class CinemaAudioEngine implements AutoCloseable {
 		appliedWetLayoutVersion = version;
 	}
 
+	private LateRirPath ensureLateRirPath() {
+		LateRirPath path = lateRirPath;
+		if (path == null) {
+			path = new LateRirPath(SAMPLE_RATE, BLOCK_FRAMES,
+				LateReflectionBus.MAX_OUTPUT_CHANNELS,
+				LATE_RIR_FRAMES_SECONDS);
+			lateRirPath = path;
+			CinemaLog.info(CinemaLog.AUDIO,
+				"late RIR path created: {} outputs, {} frames",
+				LateReflectionBus.MAX_OUTPUT_CHANNELS,
+				Math.round(LATE_RIR_FRAMES_SECONDS * SAMPLE_RATE));
+		}
+		return path;
+	}
+
+	/** Latest R1 direct RIR, or null when the path is not built. */
+	public SpatialRir exportDirectRir() {
+		RirDirectPath path = rirDirectPath;
+		return path == null ? null : path.lastRir();
+	}
+
+	/** Latest R2 late 6 x N matrix, or null when no bake has completed. */
+	public LegacyTapBaker.BakedMatrix exportLateMatrix() {
+		LateRirPath path = lateRirPath;
+		return path == null ? null : path.lastMatrix();
+	}
+
+	/** Dumps the latest late tap list + EDR profile for offline rebuilding. */
+	public String dumpLateRir(String label) {
+		LateRirPath path = lateRirPath;
+		if (path == null) {
+			return null;
+		}
+		java.nio.file.Path dumped = path.dumpLast(label);
+		return dumped == null ? null : dumped.toString();
+	}
+
+	/** Latest R3 low RIR, or null when no low bundle is loaded. */
+	public SpatialRir exportLowRir() {
+		LowFrequencyPath path = lowFrequencyPath;
+		return path == null ? null : path.lastRir();
+	}
+
+	public int exportLowGlobalShift() {
+		LowFrequencyPath path = lowFrequencyPath;
+		return path == null ? 0 : path.globalShift();
+	}
+
 	private void applyLateReflectionTaps() {
 		int version = lateReflectionVersion.get();
 		if (version == appliedLateReflectionVersion) {
 			return;
 		}
-		lateBus.setTaps(lateReflectionTargets, lateTapMaxDelaySeconds,
-			lateTapMinGain);
+		TapState taps = lateTaps;
+		if (lateRirEnabled) {
+			lateBus.setOutputCount(Math.min(directSourceCount,
+				LateReflectionBus.MAX_OUTPUT_CHANNELS));
+		}
+		lateBus.setTaps(taps.taps(), taps.maxDelaySeconds(), taps.minGain());
+		if (lateRirEnabled) {
+			ensureLateRirPath().request(taps.taps(), taps.tailProfile());
+		}
 		appliedLateReflectionVersion = version;
 	}
 
 	private void pump() {
 		if (!ensureCinemaContext()) {
 			return;
+		}
+		if (rirResetRequested) {
+			rirResetRequested = false;
+			RirDirectPath path = rirDirectPath;
+			if (path != null) {
+				path.reset();
+			}
 		}
 		if (resetRequested) {
 			performReset();
@@ -2035,6 +2396,27 @@ public final class CinemaAudioEngine implements AutoCloseable {
 		if (flushRequested) {
 			performFlush();
 			return;
+		}
+		if (appliedRirEnabled != rirEngineEnabled) {
+			appliedRirEnabled = rirEngineEnabled;
+			appliedLayoutVersion = -1;
+			RirDirectPath path = rirDirectPath;
+			if (path != null) {
+				path.reset();
+			}
+			for (int i = 0; i < directSourceCount; i++) {
+				firBackend.reset(i);
+			}
+		}
+		if (appliedLateRirEnabled != lateRirEnabled) {
+			appliedLateRirEnabled = lateRirEnabled;
+			appliedLateSettingsVersion = -1;
+			appliedLateReflectionVersion = -1;
+			lateBus.clear();
+			if (lateRirEnabled) {
+				lateBus.setOutputCount(Math.min(directSourceCount,
+					LateReflectionBus.MAX_OUTPUT_CHANNELS));
+			}
 		}
 		if (appliedLayoutVersion != layoutVersion.get()) {
 			applyChannelLayout();
@@ -2122,11 +2504,16 @@ public final class CinemaAudioEngine implements AutoCloseable {
 		if (frames > BLOCK_FRAMES) {
 			throw new IllegalStateException("block too large: " + frames);
 		}
+		boolean rirDirect = rirEngineEnabled && rirDirectPath != null
+			&& rirDirectPath.channels() >= directSourceCount;
 		// Reflection taps read the raw source channel before direct-path
 		// directivity, air absorption and occlusion are applied. Copy it into
 		// the delay ring before any direct processing mutates the scratch.
 		writeRawHistory(samples, frameOffset, frames);
-		boolean lateActive = wetSourcesAllocated && lateSettings.enabled();
+		boolean latePhysical = lateRirEnabled && lateSettings.enabled()
+			&& directSourceCount > 0;
+		boolean lateActive = (wetSourcesAllocated || latePhysical)
+			&& lateSettings.enabled();
 		if (lateActive) {
 			// The geometric bus reads the raw interleaved 5.1 source channels
 			// directly, before the direct-path FIR. Each tap already carries its
@@ -2139,13 +2526,16 @@ public final class CinemaAudioEngine implements AutoCloseable {
 				}
 			}
 		}
-		int[] mappings = directSourceChannels;
+		int[] mappings = appliedLayout.channels();
 		long startFrame = rawHistoryWriteFrame - frames;
 		// Phase A: fill every direct input and queue it with the backend. The
 		// CUDA backend copies the input, so the shared scratch can be reused.
 		firBackend.beginBlock(frames);
 		for (int source = 0; source < directSourceCount; source++) {
 			if (sources[source] == 0 || source >= mappings.length) {
+				if (rirDirect) {
+					Arrays.fill(rirDirectInput[source], 0, frames, 0.0f);
+				}
 				continue;
 			}
 			int channel = mappings[source];
@@ -2159,14 +2549,17 @@ public final class CinemaAudioEngine implements AutoCloseable {
 				+ (directTargetDelayFrames[source] - startDelay)
 					* delaySmoothing(frames);
 			directDelayFrames[source] = endDelay;
-			float[] input = directInputScratch;
+			float[] input = rirDirect ? rirDirectInput[source]
+				: directInputScratch;
 			for (int i = 0; i < frames; i++) {
 				double delay = startDelay
 					+ (endDelay - startDelay) * ((i + 1.0) / frames);
 				input[i] = rawSample(channel, startFrame + i - delay);
 			}
-			firBackend.process(source, input, 0, frames,
-				directOutputScratch[source]);
+			if (!rirDirect) {
+				firBackend.process(source, input, 0, frames,
+					directOutputScratch[source]);
+			}
 		}
 		for (ReflectionSlot slot : reflectionSlots) {
 			if (slot != null) {
@@ -2175,12 +2568,85 @@ public final class CinemaAudioEngine implements AutoCloseable {
 		}
 		// Phase B: one batch for direct + reflection (one CUDA launch).
 		firBackend.endBlock();
+		if (rirDirect) {
+			rirDirectPath.process(rirDirectInput, frames, rirDirectOutput);
+		}
+		LowFrequencyPath lowPath = lowFrequencyPath;
+		boolean lowActive = r3LowEnabled && lowPath != null
+			&& lowPath.channels() == directSourceCount
+			&& lowPath.hasKernel() && directSourceCount > 0;
+		if (lowActive) {
+			ensureR3Paths(directSourceCount);
+			for (int source = 0; source < directSourceCount; source++) {
+				if (sources[source] == 0 || source >= mappings.length) {
+					Arrays.fill(lowInput[source], 0, frames, 0.0f);
+					directMatrix[source] = r3Silence;
+					continue;
+				}
+				int channel = mappings[source];
+				for (int i = 0; i < frames; i++) {
+					lowInput[source][i] = rawSample(channel, startFrame + i);
+				}
+				directMatrix[source] = rirDirect ? rirDirectOutput[source]
+					: directOutputScratch[source];
+			}
+			lowPath.processBlock(lowInput, frames, lowOutput);
+			// The ARD RIR is a modal low-frequency response, not a brick-wall
+			// low-pass. Apply the same LR4 low branch so the low path and the
+			// high-passed direct path meet at 521 Hz with matching slopes.
+			lowPathCrossover.split(lowOutput, frames, lowFiltered, lowDiscard);
+			directCrossover.split(directMatrix, frames, directLowScratch,
+				directHigh);
+			float lowGain = r3LowGain * lowCalibrationGain;
+			for (int source = 0; source < directSourceCount; source++) {
+				if (sources[source] == 0 || source >= mappings.length) {
+					continue;
+				}
+				float[] output = rirDirect ? rirDirectOutput[source]
+					: directOutputScratch[source];
+				System.arraycopy(directHigh[source], 0, output, 0, frames);
+				for (int i = 0; i < frames; i++) {
+					output[i] += lowFiltered[source][i] * lowGain;
+				}
+			}
+		}
+		if (latePhysical) {
+			LateRirPath path = lateRirPath;
+			boolean processed = false;
+			if (path != null && path.ready()) {
+				long lateStart = System.nanoTime();
+				processed = path.processBlock(lateBusInput, frames,
+					lateRirOutput);
+				recordLateDsp(lateStart);
+			}
+			float[][] lateForMix;
+			if (processed) {
+				lateForMix = lateRirOutput;
+			} else {
+				long lateStart = System.nanoTime();
+				lateBus.process(lateBusInput, frames, lateBusOutput);
+				recordLateDsp(lateStart);
+				lateForMix = lateBusOutput;
+			}
+			if (lowActive) {
+				for (int source = 0; source < directSourceCount; source++) {
+					lateMatrix[source] = sources[source] == 0
+						|| source >= mappings.length ? r3Silence
+						: lateForMix[source];
+				}
+				lateCrossover.split(lateMatrix, frames, lateLowScratch,
+					lateHigh);
+				lateForMix = lateHigh;
+			}
+			mixLate(lateForMix, frames, mappings);
+		}
 		// Phase C: direct outputs are now valid; peak and upload them.
 		for (int source = 0; source < directSourceCount; source++) {
 			if (sources[source] == 0 || source >= mappings.length) {
 				continue;
 			}
-			float[] output = directOutputScratch[source];
+			float[] output = rirDirect ? rirDirectOutput[source]
+				: directOutputScratch[source];
 			directPeakHistory[source][directPeakIndex] =
 				OutputLimiter.blockPeak(output, frames, !float32Buffers);
 			int buffer = freeBuffers[source].removeFirst();
@@ -2214,8 +2680,10 @@ public final class CinemaAudioEngine implements AutoCloseable {
 				consumeReflectionOutput(slot, frames);
 			}
 		}
-		if (lateActive) {
+		if (lateActive && !latePhysical) {
+			long lateStart = System.nanoTime();
 			lateBus.process(lateBusInput, frames, lateBusOutput);
+			recordLateDsp(lateStart);
 			for (int channel = 0; channel < WET_SOURCES; channel++) {
 				float[] wet = channel < wetPointCount
 					? lateBusOutput[channel] : silenceScratch;
@@ -2242,6 +2710,68 @@ public final class CinemaAudioEngine implements AutoCloseable {
 		masterQueue.addLast(new ChunkMeta(start, duration));
 		lastEndPts = start + duration;
 		checkError("queueBlock");
+	}
+
+	private void ensureR3Paths(int count) {
+		if (count <= 0) {
+			return;
+		}
+		if (r3PathChannels == count && directCrossover != null) {
+			return;
+		}
+		r3PathChannels = count;
+		directCrossover = new Lr4Crossover(count, SAMPLE_RATE, R3_CROSSOVER_HZ);
+		lateCrossover = new Lr4Crossover(count, SAMPLE_RATE, R3_CROSSOVER_HZ);
+		lowPathCrossover = new Lr4Crossover(count, SAMPLE_RATE,
+			R3_CROSSOVER_HZ);
+		directMatrix = new float[count][BLOCK_FRAMES];
+		directHigh = new float[count][BLOCK_FRAMES];
+		directLowScratch = new float[count][BLOCK_FRAMES];
+		lowFiltered = new float[count][BLOCK_FRAMES];
+		lowDiscard = new float[count][BLOCK_FRAMES];
+		lateMatrix = new float[count][BLOCK_FRAMES];
+		lateHigh = new float[count][BLOCK_FRAMES];
+		lateLowScratch = new float[count][BLOCK_FRAMES];
+		lowInput = new float[count][BLOCK_FRAMES];
+		lowOutput = new float[count][BLOCK_FRAMES];
+		r3Silence = new float[BLOCK_FRAMES];
+	}
+
+	/** Mixes physical late outputs into the direct speaker buffers. */
+	private void mixLate(float[][] lateOutput, int frames, int[] mappings) {
+		boolean rirDirect = rirEngineEnabled && rirDirectPath != null
+			&& rirDirectPath.channels() >= directSourceCount;
+		int lateOutputs = Math.min(directSourceCount, lateOutput.length);
+		for (int source = 0; source < lateOutputs; source++) {
+			if (sources[source] == 0 || source >= mappings.length) {
+				continue;
+			}
+			// The buffer is uploaded before AL_GAIN is applied. Use the
+			// pre-volume direct target as the denominator so the matrix keeps
+			// its calibration relative to the direct path, while the fixed
+			// base, receiver volume and limiter still reach it through the
+			// source AL_GAIN. Dividing by appliedGains used to cancel the
+			// receiver volume for the whole late path.
+			float directTarget = source < directTargets.length
+				? directTargets[source] : 0.0f;
+			// The unified matrix bake already carries its own level; only the
+			// legacy discrete bus uses the wetGainDb trim.
+			float wetGain = BASE_GAIN * appliedLateMatrixGain;
+			if (!Float.isFinite(directTarget) || directTarget <= 1.0e-6f
+				|| !Float.isFinite(wetGain) || wetGain <= 0.0f) {
+				continue;
+			}
+			float scale = wetGain / directTarget;
+			float[] direct = rirDirect ? rirDirectOutput[source]
+				: directOutputScratch[source];
+			float[] late = lateOutput[source];
+			if (mappings[source] == 3 && source < MAX_WET_SOURCES) {
+				late = lowPassLfe(source, late, frames);
+			}
+			for (int i = 0; i < frames; i++) {
+				direct[i] += late[i] * scale;
+			}
+		}
 	}
 
 	/** Appends one deinterleaved block to the raw-channel delay ring. */
@@ -2433,16 +2963,35 @@ public final class CinemaAudioEngine implements AutoCloseable {
 			}
 		}
 		started = true;
-		CinemaLog.info(CinemaLog.AUDIO, "six sources scheduled in {} ms (src0 state={}, gain={}, queued={}, muted={})",
-			String.format("%.1f", (scheduled - now) / 1e6),
-			alGetSourcei(sources[0], AL_SOURCE_STATE),
-			String.format("%.3f", alGetSourcef(sources[0], AL_GAIN)),
-			alGetSourcei(sources[0], AL_BUFFERS_QUEUED),
-			masterMuted);
+		if (directSourceCount == 0 || sources[0] == 0) {
+			// A layout with no physical speakers is valid (video-only or a
+			// receiver whose speakers are all unwired). Never query or play
+			// source handle 0: OpenAL reports AL_INVALID_NAME and the old code
+			// then killed the audio thread. The clock falls back to the
+			// scheduled-start path in updateClock().
+			CinemaLog.info(CinemaLog.AUDIO,
+				"start scheduled without direct sources (reflection={}, wet={}, muted={})",
+				reflectionSourceBudget, wetSourcesAllocated ? WET_SOURCES : 0,
+				masterMuted);
+		} else {
+			CinemaLog.info(CinemaLog.AUDIO, "six sources scheduled in {} ms (src0 state={}, gain={}, queued={}, muted={})",
+				String.format("%.1f", (scheduled - now) / 1e6),
+				alGetSourcei(sources[0], AL_SOURCE_STATE),
+				String.format("%.3f", alGetSourcef(sources[0], AL_GAIN)),
+				alGetSourcei(sources[0], AL_BUFFERS_QUEUED),
+				masterMuted);
+		}
 		checkError("startAll");
 	}
 
 	private long currentDevice() {
+		if (threadLocalContext) {
+			// ALC_EXT_thread_local_context is not visible to
+			// alcGetCurrentContext(); that call only reports the process-wide
+			// context, which here is Minecraft's (or none). The engine's own
+			// device handle is authoritative on the audio thread.
+			return deviceHandle;
+		}
 		long context = ALC10.alcGetCurrentContext();
 		if (context == NULL) {
 			return NULL;
@@ -2492,9 +3041,10 @@ public final class CinemaAudioEngine implements AutoCloseable {
 			audiblePts = lastEndPts;
 			return;
 		}
-		if (directSourceCount == 0) {
-			// No physical channels: advance the media clock from the scheduled
-			// start instead of querying a non-existent OpenAL source.
+		if (directSourceCount == 0 || sources[0] == 0) {
+			// No physical channels (or source 0 could not be allocated): advance
+			// the media clock from the scheduled start instead of querying a
+			// non-existent OpenAL source.
 			if (!started || paused || scheduledStartSystemNanos == 0L) {
 				return;
 			}
@@ -2586,13 +3136,27 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	}
 
 	private void cleanup() {
-		firBackend.close();
+		// Reset only. reset()/flush() calls cleanup() and then rebuilds the
+		// OpenAL source pool on the same engine, so closing the backend here
+		// would permanently disable the CUDA FIR path for the rest of the
+		// session (every later beginBlock() would throw "backend is closed").
+		// run()'s finally owns the single close().
+		firBackend.resetAll();
+		if (rirDirectPath != null) {
+			rirDirectPath.reset();
+		}
+		if (lateRirPath != null) {
+			lateRirPath.reset();
+		}
+		if (lowFrequencyPath != null) {
+			lowFrequencyPath.reset();
+		}
 		if (!ensureCinemaContext()) {
 			directSourceCount = 0;
 			reflectionSourceBudget = 0;
 			wetSourcesAllocated = false;
 			appliedLateReflectionVersion = -1;
-		appliedWetLayoutVersion = -1;
+			appliedWetLayoutVersion = -1;
 			lateBus.clear();
 			return;
 		}
@@ -2622,6 +3186,13 @@ public final class CinemaAudioEngine implements AutoCloseable {
 		appliedLateReflectionVersion = -1;
 		appliedWetLayoutVersion = -1;
 		lateBus.clear();
+	}
+
+	private void recordLateDsp(long startNanos) {
+		long elapsed = System.nanoTime() - startNanos;
+		double previous = lateDspNanos;
+		lateDspNanos = previous <= 0.0 ? elapsed
+			: previous * 0.95 + elapsed * 0.05;
 	}
 
 	private static void checkError(String where) {
@@ -2677,6 +3248,9 @@ public final class CinemaAudioEngine implements AutoCloseable {
 		}
 		appliedLayoutVersion = -1;
 		firBackend.resetAll();
+		if (rirDirectPath != null) {
+			rirDirectPath.reset();
+		}
 		Arrays.fill(directDelayFrames, 0.0);
 		Arrays.fill(directTargetDelayFrames, 0.0);
 		for (ReflectionSlot slot : reflectionSlots) {
@@ -2844,6 +3418,38 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	}
 
 	private record ChunkMeta(double startPtsSeconds, double durationSeconds) {
+	}
+
+	/**
+	 * Immutable direct-source layout. All seven arrays are published together
+	 * through one volatile reference so the audio thread cannot observe a
+	 * layout where, for example, the channel mapping is new but the gains are
+	 * still from the previous update.
+	 */
+	private record DirectLayout(int[] channels, float[][] positions, float[] gains,
+								MinimumPhaseFir[] filters, float[] occlusionGains,
+								float[] lateSendGains, float[] delays) {
+		private static final DirectLayout EMPTY = new DirectLayout(
+			new int[0], new float[0][], new float[0], new MinimumPhaseFir[0],
+			new float[0], new float[0], new float[0]);
+	}
+
+	/** Immutable wet-output layout: point count, positions and LFE indices. */
+	private record WetState(int count, float[][] positions, int[] lfe) {
+		private static final WetState EMPTY =
+			new WetState(0, new float[0][], new int[0]);
+	}
+
+	/**
+	 * Immutable geometric late-tap snapshot. Taps and their acceptance limits
+	 * are published together so a tap list is never paired with another
+	 * update's delay cap or gain floor.
+	 */
+	private record TapState(List<LateReflectionBus.Tap> taps,
+							double maxDelaySeconds, float minGain,
+							LateTailProfile tailProfile) {
+		private static final TapState EMPTY =
+			new TapState(List.of(), lateBusMaxDelaySeconds(), 0.0f, null);
 	}
 
 	/** One fixed reflection source plus its delay/fade/filter state. */

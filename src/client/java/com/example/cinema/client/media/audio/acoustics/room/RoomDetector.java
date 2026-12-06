@@ -23,7 +23,9 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * A1 room and speaker scanner.
@@ -51,6 +53,13 @@ public final class RoomDetector {
 	/** Reuse a flood fill for this long before checking for block changes. */
 	private static final long FILL_REFRESH_TICKS = 200L;
 	private static final double FILL_CONTAIN_MARGIN = 1.0;
+	/**
+	 * The ray box can stop at a soffit, beam or screen while the connected air
+	 * continues above it. Scan a little beyond the box so the fill can find the
+	 * real air volume; the resulting min/max becomes the ARD acoustic box.
+	 */
+	private static final double AIR_SCAN_MARGIN_XZ = 2.0;
+	private static final double AIR_SCAN_MARGIN_Y = 4.0;
 
 	private RoomDetector() {
 	}
@@ -195,6 +204,12 @@ public final class RoomDetector {
 										double maxX, double maxY, double maxZ,
 										RoomAcousticSnapshot previous, long now,
 										boolean forceFill) {
+		double scanMinX = minX - AIR_SCAN_MARGIN_XZ;
+		double scanMinY = minY - AIR_SCAN_MARGIN_Y;
+		double scanMinZ = minZ - AIR_SCAN_MARGIN_XZ;
+		double scanMaxX = maxX + AIR_SCAN_MARGIN_XZ;
+		double scanMaxY = maxY + AIR_SCAN_MARGIN_Y;
+		double scanMaxZ = maxZ + AIR_SCAN_MARGIN_XZ;
 		if (!forceFill && previous != null) {
 			RoomFill old = previous.room().fill();
 			if (old != null) {
@@ -202,13 +217,15 @@ public final class RoomDetector {
 				if (age >= 0L && age < FILL_REFRESH_TICKS
 					&& (!old.complete()
 					|| (old.contains(eye, FILL_CONTAIN_MARGIN)
-					&& fillFits(old, minX, minY, minZ, maxX, maxY, maxZ)))) {
+					&& fillFits(old, scanMinX, scanMinY, scanMinZ,
+						scanMaxX, scanMaxY, scanMaxZ)))) {
 					return old;
 				}
 			}
 		}
-		return RoomFloodFill.scan(level, eye, new Vec3(minX, minY, minZ),
-			new Vec3(maxX, maxY, maxZ), now);
+		return RoomFloodFill.scan(level, eye,
+			new Vec3(scanMinX, scanMinY, scanMinZ),
+			new Vec3(scanMaxX, scanMaxY, scanMaxZ), now);
 	}
 
 	private static boolean fillFits(RoomFill fill, double minX, double minY, double minZ,
@@ -302,12 +319,12 @@ public final class RoomDetector {
 		MaterialSample sample = sampleMaterial(level, hit.hit, axis, minU, maxU,
 			minV, maxV);
 		return new AcousticSurface(axis, coordinate, normal, minU, maxU, minV, maxV,
-			sample.material, sample.samples);
+			sample.material, sample.samples, sample.fractions());
 	}
 
 	private static MaterialSample sampleMaterial(Level level, BlockHitResult hit,
-												 AcousticSurface.Axis axis, double minU,
-												 double maxU, double minV, double maxV) {
+											 AcousticSurface.Axis axis, double minU,
+											 double maxU, double minV, double maxV) {
 		BlockPos center = hit.getBlockPos();
 		double low = 0.0;
 		double mid = 0.0;
@@ -340,12 +357,67 @@ public final class RoomDetector {
 				samples++;
 			}
 		}
+		Map<String, Double> fractions = wallFractions(level, axis, center,
+			minU, maxU, minV, maxV);
 		if (samples == 0) {
 			AcousticMaterial material = AcousticMaterials.forState(level.getBlockState(center));
-			return new MaterialSample(material, 1);
+			return new MaterialSample(material, 1,
+				Map.of(material.name(), 1.0));
 		}
 		return new MaterialSample(AcousticMaterial.mix("mixed", low, mid, high,
-			scatteringLow, scatteringMid, scatteringHigh, samples), samples);
+			scatteringLow, scatteringMid, scatteringHigh, samples), samples,
+			fractions);
+	}
+
+	/**
+	 * Area fractions of the materials actually present on this wall plane. The
+	 * ARD impedance model needs the individual materials; the mixed
+	 * {@link AcousticMaterial} above is kept for the existing RT60/reflection
+	 * paths. Sampling is capped to a 32 x 32 grid so a large wall stays cheap.
+	 */
+	private static Map<String, Double> wallFractions(Level level,
+													 AcousticSurface.Axis axis,
+													 BlockPos center,
+													 double minU, double maxU,
+													 double minV, double maxV) {
+		int u0 = (int) Math.floor(minU);
+		int u1 = (int) Math.ceil(maxU);
+		int v0 = (int) Math.floor(minV);
+		int v1 = (int) Math.ceil(maxV);
+		int step = Math.max(1, Math.max(u1 - u0 + 1, v1 - v0 + 1) / 32);
+		Map<String, Integer> counts = new LinkedHashMap<>();
+		for (int u = u0; u <= u1; u += step) {
+			for (int v = v0; v <= v1; v += step) {
+				BlockPos pos = switch (axis) {
+					case X -> new BlockPos(center.getX(), u, v);
+					case Y -> new BlockPos(u, center.getY(), v);
+					case Z -> new BlockPos(u, v, center.getZ());
+				};
+				if (!insidePlane(pos, axis, minU, maxU, minV, maxV)) {
+					continue;
+				}
+				BlockState state = level.getBlockState(pos);
+				if (state.isAir() || AcousticMaterials.isIgnoredObstacle(state)) {
+					continue;
+				}
+				String name = AcousticMaterials.forState(state).name();
+				counts.merge(name, 1, Integer::sum);
+			}
+		}
+		if (counts.isEmpty()) {
+			String name = AcousticMaterials.forState(
+				level.getBlockState(center)).name();
+			return Map.of(name, 1.0);
+		}
+		int total = 0;
+		for (int count : counts.values()) {
+			total += count;
+		}
+		Map<String, Double> fractions = new LinkedHashMap<>();
+		for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+			fractions.put(entry.getKey(), entry.getValue() / (double) total);
+		}
+		return Map.copyOf(fractions);
 	}
 
 	private static boolean insidePlane(BlockPos pos, AcousticSurface.Axis axis,
@@ -580,7 +652,8 @@ public final class RoomDetector {
 	private record SurfaceHit(BlockHitResult hit, double distance, double planeCoordinate) {
 	}
 
-	private record MaterialSample(AcousticMaterial material, int samples) {
+	private record MaterialSample(AcousticMaterial material, int samples,
+								  Map<String, Double> fractions) {
 	}
 }
 

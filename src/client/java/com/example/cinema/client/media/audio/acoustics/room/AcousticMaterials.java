@@ -6,6 +6,7 @@ import com.example.cinema.block.ScreenBlock;
 import com.example.cinema.block.SeatBlock;
 import com.example.cinema.block.SpeakerBlock;
 import com.example.cinema.client.media.audio.acoustics.propagation.OcclusionProfile;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CarpetBlock;
@@ -80,6 +81,8 @@ public final class AcousticMaterials {
 			0.25, 0.13, 0.105, 0.06, 0.15, 0.24));
 		put(map, new AcousticMaterial("stone",
 			0.015, 0.05, 0.09, 0.04, 0.10, 0.16));
+		put(map, new AcousticMaterial("concrete",
+			0.01, 0.02, 0.03, 0.02, 0.04, 0.06));
 		put(map, new AcousticMaterial("glass",
 			0.12, 0.035, 0.02, 0.02, 0.05, 0.08));
 		put(map, new AcousticMaterial("vegetation",
@@ -195,6 +198,9 @@ public final class AcousticMaterials {
 		if (state.is(BlockTags.PLANKS)) {
 			return get("wood");
 		}
+		if (isConcrete(state)) {
+			return get("concrete");
+		}
 		if (state.is(BlockTags.LEAVES)) {
 			return get("vegetation");
 		}
@@ -243,6 +249,11 @@ public final class AcousticMaterials {
 			return get("metal");
 		}
 		return get("default");
+	}
+
+	private static boolean isConcrete(BlockState state) {
+		return BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath()
+			.endsWith("_concrete");
 	}
 
 	/**

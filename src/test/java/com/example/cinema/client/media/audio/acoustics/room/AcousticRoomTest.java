@@ -4,6 +4,7 @@ import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -152,15 +153,107 @@ class AcousticRoomTest {
 		assertSame(boxPlane, withoutFill.reflectionSurfaces().get(0));
 	}
 
+	@Test
+	void completeFillExtendsAcousticBounds() {
+		RoomFill complete = new RoomFill(80.0, 100.0, 0.0, 0.1, 0.1, 0.1,
+			AxisAbsorption.EMPTY, AxisAbsorption.EMPTY, AxisAbsorption.EMPTY,
+			80, true, 0, Vec3.ZERO, new Vec3(4.0, 5.0, 6.0), 1L, List.of());
+		AcousticRoom room = AcousticRoom.box(Vec3.ZERO,
+			new Vec3(4.0, 3.0, 6.0), boxSurfaces(4.0, 3.0, 6.0, UNIFORM),
+			true, "", complete);
+		assertEquals(4.0, room.acousticMax().x - room.acousticMin().x, 1.0e-9);
+		assertEquals(5.0, room.acousticMax().y - room.acousticMin().y, 1.0e-9);
+		assertEquals(6.0, room.acousticMax().z - room.acousticMin().z, 1.0e-9);
+
+		RoomFill incomplete = new RoomFill(80.0, 100.0, 0.0, 0.1, 0.1, 0.1,
+			AxisAbsorption.EMPTY, AxisAbsorption.EMPTY, AxisAbsorption.EMPTY,
+			80, false, 0, Vec3.ZERO, new Vec3(4.0, 5.0, 6.0), 1L, List.of());
+		AcousticRoom fallback = AcousticRoom.box(Vec3.ZERO,
+			new Vec3(4.0, 3.0, 6.0), boxSurfaces(4.0, 3.0, 6.0, UNIFORM),
+			true, "", incomplete);
+		assertEquals(3.0, fallback.acousticMax().y - fallback.acousticMin().y,
+			1.0e-9);
+	}
+
+	@Test
+	void fillThatIsNarrowerThanThePlanesDoesNotShrinkTheAcousticBox() {
+		RoomFill inset = new RoomFill(4.0, 20.0, 0.0, 0.1, 0.1, 0.1,
+			AxisAbsorption.EMPTY, AxisAbsorption.EMPTY, AxisAbsorption.EMPTY,
+			4, true, 0, new Vec3(1.0, 0.0, 1.0),
+			new Vec3(3.0, 2.0, 5.0), 1L, List.of());
+		AcousticRoom room = AcousticRoom.box(Vec3.ZERO,
+			new Vec3(4.0, 3.0, 6.0), boxSurfaces(4.0, 3.0, 6.0, UNIFORM),
+			true, "", inset);
+
+		assertEquals(0.0, room.acousticMin().x, 1.0e-9);
+		assertEquals(4.0, room.acousticMax().x, 1.0e-9);
+		assertEquals(3.0, room.acousticMax().y, 1.0e-9);
+		assertEquals(0.0, room.acousticMin().z, 1.0e-9);
+		assertEquals(6.0, room.acousticMax().z, 1.0e-9);
+	}
+
+	@Test
+	void fillWallFractionsOnlyReplaceExtendedAxes() {
+		Map<String, Double> planeX = Map.of("plane-x", 1.0);
+		Map<String, Double> planeY = Map.of("plane-y", 1.0);
+		Map<String, Double> planeZ = Map.of("plane-z", 1.0);
+		Map<String, Double> fillX = Map.of("fill-x", 1.0);
+		Map<String, Double> fillY = Map.of("fill-y", 1.0);
+		Map<String, Double> fillZ = Map.of("fill-z", 1.0);
+		RoomFill fill = new RoomFill(80.0, 100.0, 0.0, 0.1, 0.1, 0.1,
+			AxisAbsorption.EMPTY, AxisAbsorption.EMPTY, AxisAbsorption.EMPTY,
+			80, true, 0, Vec3.ZERO, new Vec3(4.0, 5.0, 6.0), 1L, List.of(),
+			List.of(fillX, fillX, fillY, fillY, fillZ, fillZ));
+		AcousticRoom room = AcousticRoom.box(Vec3.ZERO,
+			new Vec3(4.0, 3.0, 6.0),
+			boxSurfaces(4.0, 3.0, 6.0, UNIFORM, planeX, planeY, planeZ),
+			true, "", fill);
+
+		List<Map<String, Double>> walls = room.impedanceWallFractions();
+		assertEquals(planeX, walls.get(0));
+		assertEquals(planeX, walls.get(1));
+		assertEquals(fillY, walls.get(2));
+		assertEquals(fillY, walls.get(3));
+		assertEquals(planeZ, walls.get(4));
+		assertEquals(planeZ, walls.get(5));
+	}
+
+	@Test
+	void fillWallFractionsAreUsedWhenThePlaneSampleIsMissing() {
+		Map<String, Double> fillX = Map.of("fill-x", 1.0);
+		Map<String, Double> fillY = Map.of("fill-y", 1.0);
+		Map<String, Double> fillZ = Map.of("fill-z", 1.0);
+		RoomFill fill = new RoomFill(24.0, 52.0, 0.0, 0.1, 0.1, 0.1,
+			AxisAbsorption.EMPTY, AxisAbsorption.EMPTY, AxisAbsorption.EMPTY,
+			24, true, 0, Vec3.ZERO, new Vec3(4.0, 3.0, 6.0), 1L, List.of(),
+			List.of(fillX, fillX, fillY, fillY, fillZ, fillZ));
+		AcousticRoom room = AcousticRoom.box(Vec3.ZERO,
+			new Vec3(4.0, 3.0, 6.0), boxSurfaces(4.0, 3.0, 6.0, UNIFORM),
+			true, "", fill);
+
+		List<Map<String, Double>> walls = room.impedanceWallFractions();
+		assertEquals(fillX, walls.get(0));
+		assertEquals(fillY, walls.get(2));
+		assertEquals(fillZ, walls.get(4));
+	}
+
 	private static List<AcousticSurface> boxSurfaces(double dx, double dy, double dz,
 													 AcousticMaterial material) {
+		return boxSurfaces(dx, dy, dz, material, Map.of(), Map.of(), Map.of());
+	}
+
+	private static List<AcousticSurface> boxSurfaces(double dx, double dy, double dz,
+													 AcousticMaterial material,
+													 Map<String, Double> x,
+													 Map<String, Double> y,
+													 Map<String, Double> z) {
 		return List.of(
-			surface(AcousticSurface.Axis.X, 0.0, 1.0, 0.0, dz, 0.0, dy, material),
-			surface(AcousticSurface.Axis.X, dx, -1.0, 0.0, dz, 0.0, dy, material),
-			surface(AcousticSurface.Axis.Y, 0.0, 1.0, 0.0, dx, 0.0, dz, material),
-			surface(AcousticSurface.Axis.Y, dy, -1.0, 0.0, dx, 0.0, dz, material),
-			surface(AcousticSurface.Axis.Z, 0.0, 1.0, 0.0, dx, 0.0, dy, material),
-			surface(AcousticSurface.Axis.Z, dz, -1.0, 0.0, dx, 0.0, dy, material));
+			surface(AcousticSurface.Axis.X, 0.0, 1.0, 0.0, dz, 0.0, dy, material, x),
+			surface(AcousticSurface.Axis.X, dx, -1.0, 0.0, dz, 0.0, dy, material, x),
+			surface(AcousticSurface.Axis.Y, 0.0, 1.0, 0.0, dx, 0.0, dz, material, y),
+			surface(AcousticSurface.Axis.Y, dy, -1.0, 0.0, dx, 0.0, dz, material, y),
+			surface(AcousticSurface.Axis.Z, 0.0, 1.0, 0.0, dx, 0.0, dy, material, z),
+			surface(AcousticSurface.Axis.Z, dz, -1.0, 0.0, dx, 0.0, dy, material, z));
 	}
 
 	private static List<AcousticSurface> nonUniformSurfaces() {
@@ -180,7 +273,18 @@ class AcousticRoomTest {
 										   double minU, double maxU,
 										   double minV, double maxV,
 										   AcousticMaterial material) {
-		return new AcousticSurface(axis, coordinate, normal, minU, maxU, minV, maxV,
-			material, 1);
+		return surface(axis, coordinate, normal, minU, maxU, minV, maxV,
+			material, Map.of());
 	}
+
+	private static AcousticSurface surface(AcousticSurface.Axis axis,
+										   double coordinate, double normal,
+										   double minU, double maxU,
+										   double minV, double maxV,
+										   AcousticMaterial material,
+										   Map<String, Double> fractions) {
+		return new AcousticSurface(axis, coordinate, normal, minU, maxU, minV, maxV,
+			material, 1, fractions);
+	}
+
 }

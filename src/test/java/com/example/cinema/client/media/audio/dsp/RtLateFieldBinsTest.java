@@ -3,6 +3,7 @@ package com.example.cinema.client.media.audio.dsp;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -48,6 +49,24 @@ class RtLateFieldBinsTest {
 		assertNotEquals(RtLateFieldBins.directionBin(1.0f, 0.0f, 0.0f),
 			RtLateFieldBins.directionBin(-1.0f, 0.0f, 0.0f),
 			"antipodal directions must not share a bin");
+
+		// Grid-edge quantization: the six axis directions and both poles must
+		// stay in range and land in distinct cells for the current grid edge.
+		int[] axes = {
+			RtLateFieldBins.directionBin(1.0f, 0.0f, 0.0f),
+			RtLateFieldBins.directionBin(-1.0f, 0.0f, 0.0f),
+			RtLateFieldBins.directionBin(0.0f, 1.0f, 0.0f),
+			RtLateFieldBins.directionBin(0.0f, -1.0f, 0.0f),
+			RtLateFieldBins.directionBin(0.0f, 0.0f, 1.0f),
+			RtLateFieldBins.directionBin(0.0f, 0.0f, -1.0f),
+		};
+		for (int bin : axes) {
+			assertTrue(bin >= 0 && bin < RtLateFieldBins.DIR_BINS,
+				"axis bin out of range: " + bin);
+		}
+		assertEquals(axes.length,
+			java.util.Arrays.stream(axes).distinct().count(),
+			"every axis and pole must own a cell");
 	}
 
 	@Test
@@ -61,11 +80,106 @@ class RtLateFieldBinsTest {
 			RtLateFieldBins.DIR_BINS - 1));
 	}
 
+	/**
+	 * The widened grid must stay inside the always-on memory budget: 6 x 256 x
+	 * 576 bins at 44 bytes each is 37.1 MiB. The six-band accumulator adds a
+	 * lazily allocated ~21 MiB only when banded hits arrive. A 32-cell
+	 * direction grid would need 60.0 MiB before bands, which is why
+	 * {@code DIR_GRID} is 24.
+	 */
+	@Test
+	void tapsCarrySixBandGainsWhenMaterialsAreProvided() {
+		RtLateFieldBins bins = new RtLateFieldBins();
+		bins.add(0, 0.05, 0.0f, 0.0f, -1.0f, 0.2f, 0.8f, 3, 0);
+		bins.finishPass();
+		java.util.List<RtLateFieldBins.BinTap> taps = bins.taps(0.0,
+			java.util.List.of(new com.example.cinema.client.media.audio
+				.acoustics.room.AcousticMaterial("test", 0.1, 0.2, 0.8,
+					0.1, 0.1, 0.1)), 20.0, 50.0, 101.325);
+		assertEquals(1, taps.size());
+		assertEquals(HighFrequencyBands.COUNT, taps.get(0).bands().length);
+	}
+
+	@Test
+	void bandedHitsPublishPowerWeightedTilt() {
+		RtLateFieldBins bins = new RtLateFieldBins();
+		// Two hits in one bin: power 0.25 with flat bands and power 0.09 with
+		// a strong high-band roll-off. The tilt must follow the power weights.
+		float[] flat = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+		float[] dark = {1.0f, 0.8f, 0.6f, 0.4f, 0.2f, 0.1f};
+		assertTrue(bins.add(CHANNEL, 0.02, 1.0f, 0.0f, 0.0f, 0.5f, HIGH,
+			ORDER, MATERIAL, 1.0, flat));
+		assertTrue(bins.add(CHANNEL, 0.025, 1.0f, 0.0f, 0.0f, 0.3f, HIGH,
+			ORDER, MATERIAL, 1.0, dark));
+		bins.finishPass();
+		List<RtLateFieldBins.BinTap> taps = bins.taps(0.0);
+		assertEquals(1, taps.size());
+		float weight = 0.25f + 0.09f;
+		for (int band = 0; band < HighFrequencyBands.COUNT; band++) {
+			double expected = (0.25 * flat[band] + 0.09 * dark[band]) / weight;
+			assertEquals(expected, taps.get(0).bands()[band], 1.0e-6);
+		}
+		// Without per-hit bands the material/air fallback still fills them.
+		RtLateFieldBins fallback = new RtLateFieldBins();
+		fallback.add(CHANNEL, 0.02, 1.0f, 0.0f, 0.0f, 0.5f, HIGH, ORDER,
+			0);
+		fallback.finishPass();
+		assertEquals(HighFrequencyBands.COUNT, fallback.taps(0.0,
+			List.of(new com.example.cinema.client.media.audio.acoustics.room
+				.AcousticMaterial("test", 0.1, 0.2, 0.8, 0.1, 0.1, 0.1)),
+			20.0, 50.0, 101.325).get(0).bands().length);
+	}
+
+	@Test
+	void binCapacityCoversTheLateBusWindow() {
+		assertEquals(6, RtLateFieldBins.CHANNELS);
+		assertEquals(256, RtLateFieldBins.DELAY_BINS);
+		assertEquals(24, RtLateFieldBins.DIR_GRID);
+		assertEquals(24 * 24, RtLateFieldBins.DIR_BINS);
+		assertEquals(6 * 256 * 576, RtLateFieldBins.BIN_COUNT);
+		assertEquals(2.56, RtLateFieldBins.MAX_DELAY_SECONDS, 1.0e-12);
+		assertEquals(44, RtLateFieldBins.BIN_BYTES);
+		assertEquals((long) RtLateFieldBins.BIN_COUNT
+			* RtLateFieldBins.BIN_BYTES, RtLateFieldBins.BIN_MEMORY_BYTES);
+		assertTrue(RtLateFieldBins.BIN_MEMORY_BYTES <= 40L * 1024 * 1024,
+			"always-on bin arrays must stay under 40 MiB");
+		assertTrue(RtLateFieldBins.BAND_MEMORY_BYTES <= 24L * 1024 * 1024,
+			"the lazy six-band accumulator must stay under 24 MiB");
+		double grid32MiB = 6.0 * 256.0 * 1024.0 * RtLateFieldBins.BIN_BYTES
+			/ (1024.0 * 1024.0);
+		assertTrue(grid32MiB > 40.0,
+			"the 32-cell grid must exceed the budget: " + grid32MiB);
+		System.out.printf(Locale.ROOT,
+			"[rt-bins] BIN_COUNT=%d (6 x %d x %d), BIN_BYTES=%d,"
+				+ " memory=%.2f MiB, window=%.2f s; 32-grid=%.1f MiB%n",
+			RtLateFieldBins.BIN_COUNT, RtLateFieldBins.DELAY_BINS,
+			RtLateFieldBins.DIR_BINS, RtLateFieldBins.BIN_BYTES,
+			RtLateFieldBins.BIN_MEMORY_BYTES / (1024.0 * 1024.0),
+			RtLateFieldBins.MAX_DELAY_SECONDS, grid32MiB);
+
+		// taps() must still publish the widened window, including a hit in the
+		// last 10 ms bin, and must reject a delay well past it.
+		RtLateFieldBins bins = new RtLateFieldBins();
+		assertTrue(bins.accumulate(hit(2.55f, 0.0f, 0.0f, 1.0f, 0.5f), 2.55),
+			"a 2.55 s tap must fit the widened window");
+		bins.finishPass();
+		List<RtLateFieldBins.BinTap> taps = bins.taps(0.0);
+		assertEquals(1, taps.size());
+		assertTrue(taps.get(0).gain() > 0.0);
+		assertEquals(2.55, taps.get(0).delaySeconds(), 1.0e-6);
+		assertFalse(new RtLateFieldBins().accumulate(
+			hit(2.58f, 0.0f, 0.0f, 1.0f, 0.5f),
+			RtLateFieldBins.MAX_DELAY_SECONDS + 0.02),
+			"delays past the window must be rejected");
+	}
+
 	@Test
 	void energyAddsIncoherentlyAndPassAverageIsRms() {
 		CudaRayTracer.Hit loud = hit(0.023f, 1.0f, 0.0f, 0.0f, 0.5f);
-		// Same octahedral cell as +x, so both hits must land in one bin.
-		CudaRayTracer.Hit soft = hit(0.027f, 0.9950372f, 0.09950372f, 0.0f,
+		// Same octahedral cell as +x: the clamped +x edge cell, so both hits
+		// must land in one bin (u = 0.95, v = 0.05 stays inside it for a 24
+		// cell grid edge).
+		CudaRayTracer.Hit soft = hit(0.027f, 0.9986185f, 0.0525588f, 0.0f,
 			0.3f);
 
 		RtLateFieldBins onePass = new RtLateFieldBins();

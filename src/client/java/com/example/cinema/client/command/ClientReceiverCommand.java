@@ -147,6 +147,9 @@ public final class ClientReceiverCommand {
 		if (receiver == null) {
 			return noReceiver(source);
 		}
+		if (action == AvReceiverControlPayload.Action.SET_VOLUME_DB) {
+			receiver.setVolumeDbClient(value);
+		}
 		return send(source, receiver, new AvReceiverControlPayload(receiver.getBlockPos(), action,
 			"", 0L, "", 0.0, value), message);
 	}

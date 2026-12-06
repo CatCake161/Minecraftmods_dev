@@ -3,13 +3,17 @@ package com.example.cinema.client.media.audio.acoustics.room;
 import com.example.cinema.client.media.audio.AcousticScale;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * A1 room snapshot. The six-plane box is the detected bounding volume; the
  * optional {@link RoomFill} provides the connected air volume, effective
- * surface area, and openings measured inside that box. The three
- * {@link AxisAbsorption} values feed the Fitzroy RT60 formula.
+ * surface area, and openings measured inside that box. {@link #acousticMin()}
+ * and {@link #acousticMax()} union the two so a fill that stops at furniture
+ * cannot shrink the modal box. The three {@link AxisAbsorption} values feed
+ * the Fitzroy RT60 formula.
  */
 public record AcousticRoom(boolean valid, String fallbackReason,
 						   Vec3 min, Vec3 max, double volume, double surfaceArea,
@@ -23,6 +27,8 @@ public record AcousticRoom(boolean valid, String fallbackReason,
 	public static final double MIN_SCHROEDER_HZ = 50.0;
 	public static final double MAX_SCHROEDER_HZ = 2_000.0;
 	public static final double DEFAULT_SCHROEDER_HZ = 1_000.0;
+	/** Treat a fill bound as expanded only when it clears the plane by half a block. */
+	private static final double FILL_EXTENSION_EPSILON = 0.5;
 
 	public AcousticRoom {
 		fallbackReason = fallbackReason == null ? "" : fallbackReason;
@@ -82,6 +88,128 @@ public record AcousticRoom(boolean valid, String fallbackReason,
 	public String sizeLabel() {
 		return String.format(java.util.Locale.ROOT, "%.2f x %.2f x %.2f m",
 			widthMeters(), heightMeters(), depthMeters());
+	}
+
+	/**
+	 * Acoustic bounds: the union of the six-plane box and the connected air
+	 * fill. The union matters because the flood fill can stop at furniture or
+	 * a seat row before reaching the geometric wall; using the fill alone then
+	 * shrinks the modal box between scans. The fill may still extend beyond a
+	 * soffit or screen, so it is never discarded when it is larger. An
+	 * incomplete fill leaves the six-plane box unchanged.
+	 */
+	public Vec3 acousticMin() {
+		if (fill == null || !fill.complete()) {
+			return min;
+		}
+		return new Vec3(Math.min(min.x, fill.min().x),
+			Math.min(min.y, fill.min().y),
+			Math.min(min.z, fill.min().z));
+	}
+
+	public Vec3 acousticMax() {
+		if (fill == null || !fill.complete()) {
+			return max;
+		}
+		return new Vec3(Math.max(max.x, fill.max().x),
+			Math.max(max.y, fill.max().y),
+			Math.max(max.z, fill.max().z));
+	}
+
+	public double acousticWidthMeters() {
+		return acousticMax().x - acousticMin().x <= 0.0 ? 0.0
+			: AcousticScale.blocksToMeters(acousticMax().x - acousticMin().x);
+	}
+
+	public double acousticHeightMeters() {
+		return acousticMax().y - acousticMin().y <= 0.0 ? 0.0
+			: AcousticScale.blocksToMeters(acousticMax().y - acousticMin().y);
+	}
+
+	public double acousticDepthMeters() {
+		return acousticMax().z - acousticMin().z <= 0.0 ? 0.0
+			: AcousticScale.blocksToMeters(acousticMax().z - acousticMin().z);
+	}
+
+	public String acousticSizeLabel() {
+		return String.format(java.util.Locale.ROOT, "%.2f x %.2f x %.2f m",
+			acousticWidthMeters(), acousticHeightMeters(),
+			acousticDepthMeters());
+	}
+
+	/**
+	 * Six wall material fractions in {@code x-, x+, y-, y+, z-, z+} order.
+	 *
+	 * <p>Connected-fill fractions win only on an axis where the fill extends
+	 * beyond the six-plane box. On the other axes the fill may describe only
+	 * the pocket it reached before furniture or a seat row, so the sampled
+	 * plane fractions are the stable source. A missing plane sample falls back
+	 * to the fill fraction for that wall, and vice versa.
+	 */
+	public List<Map<String, Double>> impedanceWallFractions() {
+		List<Map<String, Double>> planes = planeWallFractions();
+		if (fill == null || !fill.complete()
+			|| fill.wallFractions().size() != 6) {
+			return planes;
+		}
+		List<Map<String, Double>> walls = new ArrayList<>(6);
+		for (int axis = 0; axis < 3; axis++) {
+			boolean extended = fillExtends(axis);
+			for (int side = 0; side < 2; side++) {
+				int wall = axis * 2 + side;
+				Map<String, Double> fillWall = fill.wallFractions().get(wall);
+				Map<String, Double> planeWall = planes.get(wall);
+				Map<String, Double> chosen = extended ? fillWall : planeWall;
+				if (chosen == null || chosen.isEmpty()) {
+					chosen = extended ? planeWall : fillWall;
+				}
+				walls.add(chosen == null ? Map.of() : chosen);
+			}
+		}
+		return walls;
+	}
+
+	private List<Map<String, Double>> planeWallFractions() {
+		List<Map<String, Double>> walls = new ArrayList<>(6);
+		double[] areas = new double[6];
+		for (int i = 0; i < 6; i++) {
+			walls.add(Map.of());
+		}
+		for (AcousticSurface surface : surfaces) {
+			if (surface == null || surface.materialFractions().isEmpty()) {
+				continue;
+			}
+			int wall = surface.axis().ordinal() * 2
+				+ (surface.normal() > 0.0 ? 0 : 1);
+			double area = surface.area();
+			if (area < areas[wall]) {
+				continue;
+			}
+			walls.set(wall, surface.materialFractions());
+			areas[wall] = area;
+		}
+		return walls;
+	}
+
+	private boolean fillExtends(int axis) {
+		boolean extendsNegative;
+		boolean extendsPositive;
+		switch (axis) {
+			case 0 -> {
+				extendsNegative = fill.min().x < min.x - FILL_EXTENSION_EPSILON;
+				extendsPositive = fill.max().x > max.x + FILL_EXTENSION_EPSILON;
+			}
+			case 1 -> {
+				extendsNegative = fill.min().y < min.y - FILL_EXTENSION_EPSILON;
+				extendsPositive = fill.max().y > max.y + FILL_EXTENSION_EPSILON;
+			}
+			case 2 -> {
+				extendsNegative = fill.min().z < min.z - FILL_EXTENSION_EPSILON;
+				extendsPositive = fill.max().z > max.z + FILL_EXTENSION_EPSILON;
+			}
+			default -> throw new IllegalStateException("axis " + axis);
+		}
+		return extendsNegative || extendsPositive;
 	}
 
 	/**

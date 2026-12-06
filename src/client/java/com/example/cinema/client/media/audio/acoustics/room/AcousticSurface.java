@@ -2,6 +2,8 @@ package com.example.cinema.client.media.audio.acoustics.room;
 
 import net.minecraft.world.phys.Vec3;
 
+import java.util.Map;
+
 /**
  * One of the six room planes. {@code axis} is the plane normal axis;
  * {@code normal} is +1 or -1 toward the room interior. The u/v tangential
@@ -10,7 +12,8 @@ import net.minecraft.world.phys.Vec3;
  */
 public record AcousticSurface(Axis axis, double coordinate, double normal,
 							  double minU, double maxU, double minV, double maxV,
-							  AcousticMaterial material, int samples) {
+							  AcousticMaterial material, int samples,
+							  Map<String, Double> materialFractions) {
 	public enum Axis {
 		X,
 		Y,
@@ -19,6 +22,16 @@ public record AcousticSurface(Axis axis, double coordinate, double normal,
 
 	public AcousticSurface {
 		material = material == null ? AcousticMaterials.defaultMaterial() : material;
+		materialFractions = materialFractions == null
+			? Map.of() : Map.copyOf(materialFractions);
+	}
+
+	/** Compatibility constructor for call sites that only need the mixed material. */
+	public AcousticSurface(Axis axis, double coordinate, double normal,
+						   double minU, double maxU, double minV, double maxV,
+						   AcousticMaterial material, int samples) {
+		this(axis, coordinate, normal, minU, maxU, minV, maxV, material,
+			samples, Map.of());
 	}
 
 	public double area() {

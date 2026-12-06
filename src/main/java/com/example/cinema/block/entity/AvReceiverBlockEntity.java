@@ -247,6 +247,18 @@ public class AvReceiverBlockEntity extends BlockEntity {
 		markUpdated();
 	}
 
+	/**
+	 * Client-side optimistic volume update. The server remains authoritative;
+	 * this makes the local playback react on the same frame as the slider
+	 * instead of waiting for the block-entity round trip.
+	 */
+	public void setVolumeDbClient(double value) {
+		if (level != null && !level.isClientSide) {
+			return;
+		}
+		volumeDb = (float) clampVolumeDb(value);
+	}
+
 	public static double clampVolumeDb(double value) {
 		if (!Double.isFinite(value)) {
 			return DEFAULT_VOLUME_DB;

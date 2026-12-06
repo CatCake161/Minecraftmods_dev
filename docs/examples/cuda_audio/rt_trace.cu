@@ -17,12 +17,30 @@
 //
 // Output per (ray, bounce):
 //   delay  = travelled distance * metersPerBlock / speedOfSound
-//   dir    = world-space listener -> hit unit vector (VBAP input)
+//   dir    = world-space listener -> first hit unit vector (VBAP input)
 //   energy = accumulated diffuse amplitude at the hit (diagnostics)
-//   chan   = 6 channel powers from next-event estimation
+//   chan   = 6 channel amplitudes from next-event estimation
+//   chanDelay = 6 full path times (listener -> hit -> speaker)
+//   bands  = 6-band spectral tilt relative to the scalar path, from per-bounce
+//            material reflection and ISO 9613-1 air absorption
+//   edr    = channel x timeBin x band power, accumulated with atomics
+//
+// Next-event estimation runs on every bounce whose order (bounce + 1) is at
+// least the `minOrder` argument, so production (minOrder = 3) feeds orders
+// 3..bounces into the late field; orders 1-2 are owned by the exact image
+// solver. Tests pass 1 or 2 to calibrate those orders against the exact
+// enumeration. All amplitudes are scaled by sqrt(4*pi/rayCount): a ray stands
+// for 4*pi/rayCount of solid angle, so the energy weight is 4*pi/rayCount and
+// the binned power does not grow with the ray budget. `normMode` exists only so
+// the calibration test can measure the level the normalization produces.
 
 #define PI_F 3.14159265358979324f
 #define AIR_EPS 1.0e-3f
+// Amplitude normalization modes. Production is NORM_FOUR_PI_OVER_RAYS; the
+// other two are measurement-only (RtLevelCalibrationTest).
+#define NORM_FOUR_PI_OVER_RAYS 0
+#define NORM_INV_RAYS 1
+#define NORM_UNITY 2
 
 __device__ __forceinline__ bool marchSolid(
 	const unsigned char* __restrict__ solid,
@@ -93,9 +111,19 @@ __device__ __forceinline__ bool marchSolid(
 __device__ __forceinline__ bool segmentClear(
 	const unsigned char* __restrict__ solid,
 	int sx, int sy, int sz,
+	float ox, float oy, float oz,
 	float x0, float y0, float z0,
 	float x1, float y1, float z1)
 {
+	// marchSolid walks local grid coordinates, but the next-event estimation
+	// calls this with world-space endpoints. Convert both ends here so a grid
+	// with a non-zero origin never tests a segment outside the voxel volume.
+	x0 -= ox;
+	y0 -= oy;
+	z0 -= oz;
+	x1 -= ox;
+	y1 -= oy;
+	z1 -= oz;
 	float vx = x1 - x0;
 	float vy = y1 - y0;
 	float vz = z1 - z0;
@@ -127,6 +155,11 @@ extern "C" __global__ void rt_trace(
 	const float* __restrict__ spGain,
 	int spCount,
 	int rayCount, int bounces, float maxDistance,
+	// First reflection order next-event estimation may feed. Production passes
+	// 3 so the exact image solver keeps orders 1-2.
+	int minOrder,
+	// Amplitude normalization selector, see NORM_* above.
+	int normMode,
 	// Per-pass decorrelation of the Fibonacci lattice (Cranley-Patterson):
 	// the host advances it by the golden ratio every pass, so K accumulated
 	// passes cover K times the directions without any RNG. 0 = base set.
@@ -136,8 +169,24 @@ extern "C" __global__ void rt_trace(
 	float* __restrict__ outDir,
 	float* __restrict__ outEnergy,
 	float* __restrict__ outChan,
+	float* __restrict__ outChanDelay,
 	float* __restrict__ outHigh,
-	int* __restrict__ outMaterial)
+	int* __restrict__ outMaterial,
+	// Per-material six-band reflection amplitude, matBandCount * 6 floats.
+	// Cells without a valid material fall back to the scalar reflect[cell].
+	const float* __restrict__ matBand,
+	int matBandCount,
+	// Per-band amplitude attenuation in nepers per metre (ISO 9613-1).
+	const float* __restrict__ airAlpha,
+	// Per (ray, bounce) six-band spectral tilt, relative to the broadband
+	// path coefficient. 1.0 means "same as the scalar path".
+	float* __restrict__ outBands,
+	// Energy decay relief: channel x timeBin x band power. The host zeroes it
+	// before the launch; every connected channel adds its band power with
+	// atomics.
+	float* __restrict__ outEdr,
+	int edrBins,
+	float edrBinSeconds)
 {
 	int i = blockIdx.x * blockDim.x + threadIdx.x;
 	if (i >= rayCount) {
@@ -154,6 +203,8 @@ extern "C" __global__ void rt_trace(
 		outMaterial[out] = -1;
 		for (int c = 0; c < 6; c++) {
 			outChan[out * 6 + c] = 0.0f;
+			outChanDelay[out * 6 + c] = 0.0f;
+			outBands[out * 6 + c] = 0.0f;
 		}
 	}
 
@@ -184,6 +235,33 @@ extern "C" __global__ void rt_trace(
 	float travelled = 0.0f;
 	float energy = 1.0f;
 	float highSum = 0.0f;
+	// Six-band amplitude transmission of the path so far. Every band follows
+	// the same bounces as the scalar path but with its own material
+	// reflection and air absorption; it never changes the traced direction.
+	float bandEnergy[6];
+	#pragma unroll
+	for (int k = 0; k < 6; k++) {
+		bandEnergy[k] = 1.0f;
+	}
+	// Amplitude normalization: each ray stands for 4*pi/rayCount of solid
+	// angle, so the energy weight is 4*pi/rayCount and the amplitude is
+	// sqrt(4*pi/rayCount). Bins accumulate gain^2, so the binned power stays
+	// independent of the ray count (up to sample variance). The other modes
+	// exist only for the level calibration test.
+	float ampNorm;
+	if (normMode == NORM_INV_RAYS) {
+		ampNorm = 1.0f / (float)rayCount;
+	} else if (normMode == NORM_UNITY) {
+		ampNorm = 1.0f;
+	} else {
+		ampNorm = sqrtf((4.0f * PI_F) / (float)rayCount);
+	}
+	// Arrival direction for VBAP is the listener -> first hit vector, shared by
+	// every record of this ray. The listener -> Nth hit vector would move the
+	// virtual source with the bounce order.
+	float dDirX = 0.0f;
+	float dDirY = 0.0f;
+	float dDirZ = 0.0f;
 
 	for (int b = 0; b < bounces; b++) {
 		float hitT;
@@ -196,10 +274,12 @@ extern "C" __global__ void rt_trace(
 			break;
 		}
 		travelled += hitT;
-		// Diffuse lobe only. sqrt(1 - alpha) * sqrt(scattering) is the same
-		// scattered-pressure coefficient the exact solver uses; multiplying by
-		// the raw scattering value would add an extra sqrt per bounce.
-		energy *= reflect[cell] * sqrtf(scatter[cell]);
+		// Mixed specular/diffuse continuation. The path keeps the full
+		// reflected amplitude; only the speaker NEE is scaled by the diffuse
+		// lobe sqrt(scatter), so a low-scatter wall still carries specular
+		// energy into later bounces instead of being forced fully diffuse.
+		float scatterValue = fminf(1.0f, fmaxf(0.0f, scatter[cell]));
+		energy *= reflect[cell];
 		if (energy < 1.0e-5f) {
 			break;
 		}
@@ -209,16 +289,21 @@ extern "C" __global__ void rt_trace(
 		float hz = pz + dz * hitT;
 		int out = i * bounces + b;
 		outDelay[out] = travelled * metersPerBlock / speedOfSound;
-		float wx = hx + ox - lx;
-		float wy = hy + oy - ly;
-		float wz = hz + oz - lz;
-		float length = sqrtf(wx * wx + wy * wy + wz * wz);
-		if (length < 1.0e-6f) {
-			length = 1.0e-6f;
+		if (b == 0) {
+			float wx = hx + ox - lx;
+			float wy = hy + oy - ly;
+			float wz = hz + oz - lz;
+			float length = sqrtf(wx * wx + wy * wy + wz * wz);
+			if (length < 1.0e-6f) {
+				length = 1.0e-6f;
+			}
+			dDirX = wx / length;
+			dDirY = wy / length;
+			dDirZ = wz / length;
 		}
-		outDir[out * 3 + 0] = wx / length;
-		outDir[out * 3 + 1] = wy / length;
-		outDir[out * 3 + 2] = wz / length;
+		outDir[out * 3 + 0] = dDirX;
+		outDir[out * 3 + 1] = dDirY;
+		outDir[out * 3 + 2] = dDirZ;
 		outEnergy[out] = energy;
 		// Average the high-band coefficient over the whole path: the exact
 		// solver averages Tap.fromPath materials, not just the last hit.
@@ -226,16 +311,37 @@ extern "C" __global__ void rt_trace(
 		outHigh[out] = highSum / (float)(b + 1);
 		outMaterial[out] = materialId[cell];
 
+		// Six-band path transmission. The scalar `energy` already applied
+		// reflect[cell]; each band applies its own material coefficient plus
+		// this segment's ISO 9613-1 air loss. The published value is the tilt
+		// relative to the scalar path, so a consumer can multiply it in
+		// without changing the broadband tap level.
+		float segmentMeters = hitT * metersPerBlock;
+		int bandMaterial = materialId[cell];
+		float invEnergy = 1.0f / energy;
+		#pragma unroll
+		for (int k = 0; k < 6; k++) {
+			float reflection = bandMaterial >= 0 && bandMaterial < matBandCount
+				? matBand[bandMaterial * 6 + k] : reflect[cell];
+			bandEnergy[k] *= reflection
+				* __expf(-airAlpha[k] * segmentMeters);
+			outBands[out * 6 + k] = bandEnergy[k] * invEnergy;
+		}
+
 		// Next-event estimation: only the diffuse lobe connects to a speaker.
-		// The image solver owns the specular part, so this runs once at the
-		// deepest bounce that participates in the late field.
-		if (b == bounces - 1) {
+		// The image solver owns the specular part. Every bounce with
+		// order = b + 1 >= minOrder feeds the field.
+		if (b + 1 >= minOrder) {
 			float worldX = hx + ox;
 			float worldY = hy + oy;
 			float worldZ = hz + oz;
 			float startX = worldX + nx * AIR_EPS;
 			float startY = worldY + ny * AIR_EPS;
 			float startZ = worldZ + nz * AIR_EPS;
+			// Accumulate straight into the output slots. Register arrays would
+			// be spilled to `.local` memory because the channel index is
+			// dynamic; the slots are already zeroed above, and the same order
+			// of additions keeps the CPU reference bit-comparable.
 			for (int s = 0; s < spCount; s++) {
 				float sxw = spPos[s * 3 + 0];
 				float syw = spPos[s * 3 + 1];
@@ -253,8 +359,8 @@ extern "C" __global__ void rt_trace(
 				if (cosIn <= 0.0f) {
 					continue;
 				}
-				if (!segmentClear(solid, sx, sy, sz, startX, startY, startZ,
-					sxw, syw, szw)) {
+				if (!segmentClear(solid, sx, sy, sz, ox, oy, oz,
+					startX, startY, startZ, sxw, syw, szw)) {
 					continue;
 				}
 				int channel = spChan[s];
@@ -264,18 +370,54 @@ extern "C" __global__ void rt_trace(
 				// Lambertian BRDF (1/pi) * cos, and the same 1/max(1, m)
 				// distance normalization the exact late taps use. Using 1/r^2
 				// here made the tail tens of dB hotter than the image solver.
+				// The full path includes the last segment hit -> speaker, so
+				// the host can place the tap at the real propagation delay.
 				float pathMeters = (travelled + dist) * metersPerBlock;
-				float weight = energy * spGain[s] * cosIn
-					/ (PI_F * fmaxf(1.0f, pathMeters));
+				float pathSeconds = pathMeters / speedOfSound;
+				float weight = energy * sqrtf(scatterValue) * spGain[s] * cosIn
+					/ (PI_F * fmaxf(1.0f, pathMeters)) * ampNorm;
 				outChan[out * 6 + channel] += weight;
+				outChanDelay[out * 6 + channel] += weight * pathSeconds;
+			}
+			// Convert the weighted delay sums into per-channel mean delays.
+			for (int c = 0; c < 6; c++) {
+				float weight = outChan[out * 6 + c];
+				outChanDelay[out * 6 + c] = weight > 0.0f
+					? outChanDelay[out * 6 + c] / weight : 0.0f;
+			}
+			// Energy decay relief. The band power is the channel amplitude
+			// squared times the relative band gain squared; the host sums the
+			// bins into a late-tail spectrum.
+			if (edrBins > 0 && edrBinSeconds > 0.0f) {
+				for (int c = 0; c < 6; c++) {
+					float weight = outChan[out * 6 + c];
+					if (weight <= 0.0f) {
+						continue;
+					}
+					int edrBin = (int)(outChanDelay[out * 6 + c]
+						/ edrBinSeconds);
+					if (edrBin < 0 || edrBin >= edrBins) {
+						continue;
+					}
+					float power = weight * weight;
+					int base = (c * edrBins + edrBin) * 6;
+					#pragma unroll
+					for (int k = 0; k < 6; k++) {
+						float band = outBands[out * 6 + k];
+						atomicAdd(&outEdr[base + k], power * band * band);
+					}
+				}
 			}
 		}
 
-		// Diffuse continuation: mirror direction + cosine-weighted offset.
+		// Mixed continuation: specular mirror for low-scatter materials,
+		// cosine-weighted diffuse around the normal for high-scatter ones.
+		// Keeping the mirror branch is what preserves parallel-wall flutter
+		// echoes in the late field.
 		float dot = dx * nx + dy * ny + dz * nz;
-		dx -= 2.0f * dot * nx;
-		dy -= 2.0f * dot * ny;
-		dz -= 2.0f * dot * nz;
+		float mirrorX = dx - 2.0f * dot * nx;
+		float mirrorY = dy - 2.0f * dot * ny;
+		float mirrorZ = dz - 2.0f * dot * nz;
 
 		float tx;
 		float ty;
@@ -324,9 +466,12 @@ extern "C" __global__ void rt_trace(
 		float oy2 = rr * sinf(pp);
 		float oz2 = sqrtf(fmaxf(0.0f, 1.0f - u1));
 
-		dx += tx * ox2 + bx * oy2 + nx * oz2;
-		dy += ty * ox2 + by * oy2 + ny * oz2;
-		dz += tz * ox2 + bz * oy2 + nz * oz2;
+		float diffuseX = tx * ox2 + bx * oy2 + nx * oz2;
+		float diffuseY = ty * ox2 + by * oy2 + ny * oz2;
+		float diffuseZ = tz * ox2 + bz * oy2 + nz * oz2;
+		dx = mirrorX * (1.0f - scatterValue) + diffuseX * scatterValue;
+		dy = mirrorY * (1.0f - scatterValue) + diffuseY * scatterValue;
+		dz = mirrorZ * (1.0f - scatterValue) + diffuseZ * scatterValue;
 		float nlen = sqrtf(dx * dx + dy * dy + dz * dz);
 		if (nlen < 1.0e-6f || nlen != nlen) {
 			break;

@@ -8,14 +8,20 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
 /**
  * Bounded six-neighbour flood fill used to validate the ray box and measure the
  * connected air volume.
  *
- * <p>Only air cells whose centres lie inside the detected box are visited. A
- * solid neighbour contributes one block face of internal surface; a passable
- * neighbour outside the box is treated as an opening (doorway or missing
- * wall). Ignored devices such as speakers, seats, projectors and receivers are
+ * <p>Only air cells whose centres lie inside the scan box are visited. A
+ * solid neighbour contributes one block face of internal surface; the material
+ * of each solid boundary face is also counted per wall for the ARD impedance
+ * model. A passable neighbour outside the box is treated as an opening
+ * (doorway or missing wall). Ignored devices such as speakers, seats, projectors and receivers are
  * traversed so they do not split the room. The fill stops at
  * {@link #MAX_CELLS}, the scan time budget, or an unloaded chunk and reports
  * {@code complete=false}; callers then keep the geometric box values.
@@ -72,6 +78,11 @@ final class RoomFloodFill {
 		double[] axisHigh = new double[3];
 		int openFaces = 0;
 		ReflectionSurfaceMerger merger = new ReflectionSurfaceMerger();
+		@SuppressWarnings("unchecked")
+		Map<String, Integer>[] wallCounts = new Map[6];
+		for (int i = 0; i < wallCounts.length; i++) {
+			wallCounts[i] = new LinkedHashMap<>();
+		}
 		int fillMinX = start.getX();
 		int fillMinY = start.getY();
 		int fillMinZ = start.getZ();
@@ -128,6 +139,8 @@ final class RoomFloodFill {
 					addBoundaryFace(direction, axisArea, axisLow, axisMid,
 						axisHigh, material.low(), material.mid(), material.high());
 					merger.add(direction, neighbor, material);
+					wallCounts[wallIndex(direction)].merge(material.name(), 1,
+						Integer::sum);
 				}
 			}
 			if (overflow || cells >= MAX_CELLS) {
@@ -143,6 +156,22 @@ final class RoomFloodFill {
 		if (cells == 0 || area <= 0.0) {
 			return null;
 		}
+		List<Map<String, Double>> wallFractions = new ArrayList<>(6);
+		for (Map<String, Integer> counts : wallCounts) {
+			int total = 0;
+			for (int count : counts.values()) {
+				total += count;
+			}
+			if (total <= 0) {
+				wallFractions.add(Map.of());
+				continue;
+			}
+			Map<String, Double> fractions = new LinkedHashMap<>();
+			for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+				fractions.put(entry.getKey(), entry.getValue() / (double) total);
+			}
+			wallFractions.add(Map.copyOf(fractions));
+		}
 		return new RoomFill(cells, area, openArea, low / area, mid / area, high / area,
 			axisAbsorption(0, axisArea, axisLow, axisMid, axisHigh),
 			axisAbsorption(1, axisArea, axisLow, axisMid, axisHigh),
@@ -150,7 +179,7 @@ final class RoomFloodFill {
 			cells, complete, openFaces,
 			new Vec3(fillMinX, fillMinY, fillMinZ),
 			new Vec3(fillMaxX + 1.0, fillMaxY + 1.0, fillMaxZ + 1.0), gameTime,
-			merger.merge());
+			merger.merge(), List.copyOf(wallFractions));
 	}
 
 	private static void addBoundaryFace(Direction direction, double[] area,
@@ -194,6 +223,17 @@ final class RoomFloodFill {
 			return false;
 		}
 		return state.getCollisionShape(level, pos).isEmpty();
+	}
+
+	private static int wallIndex(Direction direction) {
+		return switch (direction) {
+			case WEST -> 0;
+			case EAST -> 1;
+			case DOWN -> 2;
+			case UP -> 3;
+			case NORTH -> 4;
+			case SOUTH -> 5;
+		};
 	}
 
 	private static int faceBit(Direction direction) {

@@ -61,7 +61,7 @@ public final class CinemaClientConfig {
 	public static final double MAX_AIR_HUMIDITY_PERCENT = 100.0;
 	public static final double DEFAULT_AIR_HUMIDITY_PERCENT = 50.0;
 	/** Geometric order-2/3/4 reflections; low-frequency modes remain A5's concern. */
-	public static final boolean DEFAULT_LATE_REVERB = false;
+	public static final boolean DEFAULT_LATE_REVERB = true;
 	/**
 	 * A3-S1a first-order scattering split. Only effective when
 	 * {@link #lateReverb()} is on, because the scattered energy is rendered by
@@ -90,7 +90,7 @@ public final class CinemaClientConfig {
 	public static final int RAY_TRACE_RAYS_STEP = 512;
 	/** Highest geometric order traced; order = bounce number. */
 	public static final int MIN_RAY_TRACE_BOUNCES = 3;
-	public static final int MAX_RAY_TRACE_BOUNCES = 8;
+	public static final int MAX_RAY_TRACE_BOUNCES = 32;
 	public static final int DEFAULT_RAY_TRACE_BOUNCES = 4;
 	public static final int RAY_TRACE_BOUNCES_STEP = 1;
 	/**
@@ -101,13 +101,6 @@ public final class CinemaClientConfig {
 	public static final int MAX_RAY_TRACE_ACCUMULATION = 16;
 	public static final int DEFAULT_RAY_TRACE_ACCUMULATION = 4;
 	public static final int RAY_TRACE_ACCUMULATION_STEP = 1;
-	/**
-	 * Late-bus audibility floor relative to the direct sound at the listener.
-	 * -60 dB means the bus stops one RT60 after the direct arrival.
-	 */
-	public static final double MIN_LATE_FLOOR_DB = -80.0;
-	public static final double MAX_LATE_FLOOR_DB = -20.0;
-	public static final double DEFAULT_LATE_FLOOR_DB = -60.0;
 
 	/** Reflection solver cadence and movement thresholds. */
 	public static final int MIN_REFLECTION_UPDATE_MILLIS = 50;
@@ -183,7 +176,6 @@ public final class CinemaClientConfig {
 	private int rayTraceRays = DEFAULT_RAY_TRACE_RAYS;
 	private int rayTraceBounces = DEFAULT_RAY_TRACE_BOUNCES;
 	private int rayTraceAccumulation = DEFAULT_RAY_TRACE_ACCUMULATION;
-	private double lateFloorDb = DEFAULT_LATE_FLOOR_DB;
 	private int reflectionUpdateMillis = DEFAULT_REFLECTION_UPDATE_MILLIS;
 	private double reflectionMoveThresholdMeters =
 		DEFAULT_REFLECTION_MOVE_THRESHOLD_METERS;
@@ -342,14 +334,6 @@ public final class CinemaClientConfig {
 	public void setRayTraceAccumulation(int value) {
 		rayTraceAccumulation = clamp(value, MIN_RAY_TRACE_ACCUMULATION,
 			MAX_RAY_TRACE_ACCUMULATION);
-	}
-
-	public double lateFloorDb() {
-		return lateFloorDb;
-	}
-
-	public void setLateFloorDb(double value) {
-		lateFloorDb = clamp(value, MIN_LATE_FLOOR_DB, MAX_LATE_FLOOR_DB);
 	}
 
 	public int reflectionUpdateMillis() {
@@ -513,7 +497,6 @@ public final class CinemaClientConfig {
 		root.addProperty("rayTraceBounces", rayTraceBounces);
 		root.addProperty("rayTraceAccumulation", rayTraceAccumulation);
 		root.addProperty("lateMaterialEq", lateMaterialEq);
-		root.addProperty("lateFloorDb", lateFloorDb);
 		root.addProperty("reflectionUpdateMillis", reflectionUpdateMillis);
 		root.addProperty("reflectionMoveThresholdMeters",
 			reflectionMoveThresholdMeters);
@@ -543,7 +526,7 @@ public final class CinemaClientConfig {
 					+ "airTemperatureC={}, airHumidityPercent={}, lateReverb={}, "
 					+ "scatteringEnabled={}, rayTracingEnabled={}, rayTraceRays={}, "
 					+ "rayTraceBounces={}, rayTraceAccumulation={}, "
-					+ "lateMaterialEq={}, lateFloorDb={}, "
+					+ "lateMaterialEq={}, "
 					+ "reflectionUpdateMillis={}, "
 					+ "reflectionMoveThresholdMeters={}, "
 					+ "lateReflectionUpdateMillis={}, "
@@ -558,7 +541,7 @@ public final class CinemaClientConfig {
 				airAbsorption, airTemperatureC, airHumidityPercent, lateReverb,
 				scatteringEnabled, rayTracingEnabled, rayTraceRays,
 				rayTraceBounces, rayTraceAccumulation,
-				lateMaterialEq, lateFloorDb,
+				lateMaterialEq,
 				reflectionUpdateMillis,
 				reflectionMoveThresholdMeters, lateReflectionUpdateMillis,
 				latePathMoveThresholdMeters, latePathStepBudgetMillis,
@@ -729,7 +712,8 @@ public final class CinemaClientConfig {
 					+ "late level is computed from the room");
 			}
 			if (root.has("lateFloorDb")) {
-				config.setLateFloorDb(root.get("lateFloorDb").getAsDouble());
+				CinemaLog.info(CinemaLog.CONFIG, "legacy lateFloorDb is ignored; "
+					+ "late taps are no longer gated by a relative dB floor");
 			}
 			if (root.has("reflectionUpdateMillis")) {
 				config.setReflectionUpdateMillis(
@@ -810,7 +794,7 @@ public final class CinemaClientConfig {
 					+ "airTemperatureC={}, airHumidityPercent={}, lateReverb={}, "
 					+ "scatteringEnabled={}, rayTracingEnabled={}, rayTraceRays={}, "
 					+ "rayTraceBounces={}, rayTraceAccumulation={}, "
-					+ "lateMaterialEq={}, lateFloorDb={}, "
+					+ "lateMaterialEq={}, "
 					+ "reflectionUpdateMillis={}, "
 					+ "reflectionMoveThresholdMeters={}, "
 					+ "lateReflectionUpdateMillis={}, "
@@ -828,7 +812,7 @@ public final class CinemaClientConfig {
 				config.scatteringEnabled, config.rayTracingEnabled,
 				config.rayTraceRays, config.rayTraceBounces,
 				config.rayTraceAccumulation, config.lateMaterialEq,
-				config.lateFloorDb, config.reflectionUpdateMillis,
+				config.reflectionUpdateMillis,
 				config.reflectionMoveThresholdMeters,
 				config.lateReflectionUpdateMillis,
 				config.latePathMoveThresholdMeters,

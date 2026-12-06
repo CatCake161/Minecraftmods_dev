@@ -92,11 +92,15 @@ class RayTraceGoldenRoomTest {
 
 			int connected = 0;
 			int cpuConnected = 0;
+			int connectedOrder3 = 0;
 			double maxDelayDelta = 0.0;
 			double maxDirectionDelta = 0.0;
 			double maxNormError = 0.0;
 			double maxGainRelative = 0.0;
 			double maxEnergyRelative = 0.0;
+			double maxChannelDelayDelta = 0.0;
+			double maxChannelGainRelative = 0.0;
+			int channelPresenceMismatches = 0;
 			for (int i = 0; i < gpu.length; i++) {
 				CudaRayTracer.Hit g = gpu[i];
 				CudaRayTracer.Hit c = cpu[i];
@@ -112,6 +116,9 @@ class RayTraceGoldenRoomTest {
 				}
 				if (c.channel() >= 0) {
 					cpuConnected++;
+				}
+				if (g.order() >= 3 && g.channel() >= 0) {
+					connectedOrder3++;
 				}
 				if (!gpuHasHit) {
 					continue;
@@ -146,13 +153,39 @@ class RayTraceGoldenRoomTest {
 					"slot " + i + " energy mismatch: gpu=" + g.energy()
 						+ " cpu=" + c.energy() + " relative=" + energyRelative);
 
-				if (g.channel() >= 0 && c.channel() >= 0) {
-					double gainRelative = Math.abs((double) g.gain() - c.gain())
-						/ Math.max(1.0e-12, c.gain());
-					maxGainRelative = Math.max(maxGainRelative, gainRelative);
-					assertTrue(gainRelative < 0.05,
-						"slot " + i + " NEE gain mismatch: gpu=" + g.gain()
-							+ " cpu=" + c.gain() + " relative=" + gainRelative);
+				// All six channels must survive the host round trip, each with
+				// its own full-path delay (hit -> speaker included).
+				for (int ch = 0; ch < CHANNELS; ch++) {
+					float gpuGain = g.channelGain(ch);
+					float cpuGain = c.channelGain(ch);
+					boolean gpuHas = gpuGain > 1.0e-9f;
+					boolean cpuHas = cpuGain > 1.0e-9f;
+					if (gpuHas != cpuHas) {
+						channelPresenceMismatches++;
+					}
+					assertEquals(cpuHas, gpuHas,
+						"slot " + i + " channel " + ch + " presence differs");
+					if (!gpuHas || !cpuHas) {
+						continue;
+					}
+					double channelGainRelative = Math.abs(
+						(double) gpuGain - cpuGain) / Math.max(1.0e-12, cpuGain);
+					maxChannelGainRelative = Math.max(maxChannelGainRelative,
+						channelGainRelative);
+					assertTrue(channelGainRelative < 0.05,
+						"slot " + i + " channel " + ch + " gain mismatch: gpu="
+							+ gpuGain + " cpu=" + cpuGain + " relative="
+							+ channelGainRelative);
+					double channelDelayDelta = Math.abs(
+						(double) g.channelDelay(ch) - c.channelDelay(ch));
+					maxChannelDelayDelta = Math.max(maxChannelDelayDelta,
+						channelDelayDelta);
+					assertTrue(channelDelayDelta < 1.0e-3,
+						"slot " + i + " channel " + ch + " delay delta "
+							+ channelDelayDelta);
+					assertTrue(g.channelDelay(ch) + 1.0e-6f
+							>= g.delaySeconds(),
+						"channel delay must include the last NEE segment");
 				}
 			}
 
@@ -160,28 +193,36 @@ class RayTraceGoldenRoomTest {
 				"NEE-connected hit count must match the CPU reference");
 			assertTrue(connected > 0,
 				"next-event estimation must light up some speaker channels");
+			assertTrue(connectedOrder3 > 0,
+				"order >= 3 must feed the late field, got " + connectedOrder3);
 			double ratio = connected / (double) gpuHitCount;
-			assertTrue(ratio > 0.0 && ratio < 1.0,
+			assertTrue(ratio > 0.0 && ratio <= 1.0,
 				"connected-hit ratio out of range: " + ratio);
 			System.out.printf(Locale.ROOT,
-				"[golden] hits=%d connected=%d ratio=%.4f"
+				"[golden] hits=%d connected=%d order3=%d ratio=%.4f"
 					+ " maxDelay=%.3e maxDir=%.3e maxNorm=%.3e"
-					+ " maxGainRel=%.3e maxEnergyRel=%.3e%n",
-				gpuHitCount, connected, ratio, maxDelayDelta,
+					+ " maxGainRel=%.3e maxEnergyRel=%.3e"
+					+ " maxChanDelay=%.3e maxChanGainRel=%.3e chanMismatch=%d%n",
+				gpuHitCount, connected, connectedOrder3, ratio, maxDelayDelta,
 				maxDirectionDelta, maxNormError, maxGainRelative,
-				maxEnergyRelative);
+				maxEnergyRelative, maxChannelDelayDelta,
+				maxChannelGainRelative, channelPresenceMismatches);
 
 			// Diagnostic breadcrumb: only printed when the test is verbose.
 			assertTrue(maxDelayDelta < 1.0e-3
 					&& maxDirectionDelta < 1.0e-3
 					&& maxNormError < 1.0e-3
 					&& maxGainRelative < 0.05
-					&& maxEnergyRelative < 0.05,
+					&& maxEnergyRelative < 0.05
+					&& maxChannelDelayDelta < 1.0e-3
+					&& maxChannelGainRelative < 0.05,
 				"aggregate deltas delay=" + maxDelayDelta
 					+ " direction=" + maxDirectionDelta
 					+ " norm=" + maxNormError
 					+ " gain=" + maxGainRelative
-					+ " energy=" + maxEnergyRelative);
+					+ " energy=" + maxEnergyRelative
+					+ " chanDelay=" + maxChannelDelayDelta
+					+ " chanGain=" + maxChannelGainRelative);
 		} finally {
 			tracer.close();
 		}
@@ -228,6 +269,239 @@ class RayTraceGoldenRoomTest {
 		} finally {
 			tracer.close();
 		}
+	}
+
+	/**
+	 * The same closed box moved into the real world: origin (100, 64, -200)
+	 * and a non-unit world scale (0.75 m per block). This is the case the
+	 * zero-origin golden room cannot see: a shadow ray that forgets to subtract
+	 * the grid origin walks outside the voxel volume and reports "clear" for
+	 * every wall.
+	 */
+	@Test
+	void nonZeroOriginMatchesCpuReferenceAtNonUnitScale() {
+		Assumptions.assumeTrue(CudaRayTracer.available(), "CUDA unavailable");
+		float originX = 100.0f;
+		float originY = 64.0f;
+		float originZ = -200.0f;
+		float metersPerBlock = 0.75f;
+		AcousticVoxelGrid grid = goldenRoom(originX, originY, originZ);
+		List<CudaRayTracer.Speaker> speakers = goldenSpeakers(originX, originY,
+			originZ);
+		float listenerX = LISTENER_X + originX;
+		float listenerY = LISTENER_Y + originY;
+		float listenerZ = LISTENER_Z + originZ;
+
+		CudaRayTracer tracer = new CudaRayTracer();
+		try {
+			tracer.upload(grid);
+			assertTrue(tracer.hasGrid(), "grid must be uploaded");
+
+			CudaRayTracer.Hit[] gpu = tracer.trace(listenerX, listenerY,
+				listenerZ, RAYS, BOUNCES, MAX_DISTANCE_METERS, metersPerBlock,
+				speakers);
+			CudaRayTracer.Hit[] cpu = CpuRayTraceReference.trace(grid,
+				listenerX, listenerY, listenerZ, RAYS, BOUNCES,
+				MAX_DISTANCE_METERS, metersPerBlock, speakers);
+
+			assertEquals(RAYS * BOUNCES, gpu.length);
+			int hits = 0;
+			double maxDelayDelta = 0.0;
+			double maxDirectionDelta = 0.0;
+			double maxEnergyRelative = 0.0;
+			double maxChannelDelayDelta = 0.0;
+			double maxChannelGainRelative = 0.0;
+			int connectedOrder3 = 0;
+			for (int i = 0; i < gpu.length; i++) {
+				CudaRayTracer.Hit g = gpu[i];
+				CudaRayTracer.Hit c = cpu[i];
+				assertEquals(c.energy() > 0.0f, g.energy() > 0.0f,
+					"slot " + i + " hit presence differs");
+				assertEquals(c.order(), g.order(), "slot " + i + " order");
+				assertEquals(c.material(), g.material(),
+					"slot " + i + " material");
+				if (!(g.energy() > 0.0f)) {
+					continue;
+				}
+				hits++;
+				double delayDelta = Math.abs((double) g.delaySeconds()
+					- c.delaySeconds());
+				maxDelayDelta = Math.max(maxDelayDelta, delayDelta);
+				assertTrue(delayDelta < 1.0e-4,
+					"slot " + i + " delay delta " + delayDelta);
+
+				double directionDelta = Math.max(
+					Math.abs((double) g.dirX() - c.dirX()),
+					Math.max(Math.abs((double) g.dirY() - c.dirY()),
+						Math.abs((double) g.dirZ() - c.dirZ())));
+				maxDirectionDelta = Math.max(maxDirectionDelta,
+					directionDelta);
+				assertTrue(directionDelta < 1.0e-4,
+					"slot " + i + " direction delta " + directionDelta);
+
+				double energyRelative = Math.abs((double) g.energy() - c.energy())
+					/ Math.max(1.0e-12, c.energy());
+				maxEnergyRelative = Math.max(maxEnergyRelative, energyRelative);
+				assertTrue(energyRelative < 0.05,
+					"slot " + i + " energy mismatch: gpu=" + g.energy()
+						+ " cpu=" + c.energy() + " relative=" + energyRelative);
+				assertEquals(c.high(), g.high(), 1.0e-5f,
+					"slot " + i + " high-band average");
+
+				for (int ch = 0; ch < CHANNELS; ch++) {
+					float gpuGain = g.channelGain(ch);
+					float cpuGain = c.channelGain(ch);
+					boolean gpuHas = gpuGain > 1.0e-9f;
+					assertEquals(cpuGain > 1.0e-9f, gpuHas,
+						"slot " + i + " channel " + ch + " presence");
+					if (!gpuHas) {
+						continue;
+					}
+					if (g.order() >= 3) {
+						connectedOrder3++;
+					}
+					double channelGainRelative = Math.abs(
+						(double) gpuGain - cpuGain) / Math.max(1.0e-12, cpuGain);
+					maxChannelGainRelative = Math.max(maxChannelGainRelative,
+						channelGainRelative);
+					assertTrue(channelGainRelative < 0.05,
+						"slot " + i + " channel " + ch + " gain mismatch: gpu="
+							+ gpuGain + " cpu=" + cpuGain + " relative="
+							+ channelGainRelative);
+					double channelDelayDelta = Math.abs(
+						(double) g.channelDelay(ch) - c.channelDelay(ch));
+					maxChannelDelayDelta = Math.max(maxChannelDelayDelta,
+						channelDelayDelta);
+					assertTrue(channelDelayDelta < 1.0e-4,
+						"slot " + i + " channel " + ch + " delay delta "
+							+ channelDelayDelta);
+					// Full path = listener -> hit -> speaker, so it can never
+					// be shorter than the listener -> hit leg.
+					assertTrue(g.channelDelay(ch) + 1.0e-6f
+							>= g.delaySeconds(),
+						"channel delay must include the last NEE segment");
+				}
+			}
+			assertEquals(RAYS * BOUNCES, hits,
+				"a closed room must hit on every bounce at any world origin");
+			assertTrue(connectedOrder3 > 0,
+				"order >= 3 must feed the late field at a non-zero origin");
+			assertTrue(countChannelAny(gpu, 0) > 0,
+				"channel 0 must receive energy in the moved room");
+			System.out.printf(Locale.ROOT,
+				"[origin] origin=(%.1f,%.1f,%.1f) mpb=%.2f hits=%d"
+					+ " order3ch=%d maxDelay=%.3e maxDir=%.3e"
+					+ " maxEnergyRel=%.3e maxChanDelay=%.3e"
+					+ " maxChanGainRel=%.3e%n",
+				originX, originY, originZ, metersPerBlock, hits,
+				connectedOrder3, maxDelayDelta, maxDirectionDelta,
+				maxEnergyRelative, maxChannelDelayDelta,
+				maxChannelGainRelative);
+		} finally {
+			tracer.close();
+		}
+	}
+
+	/**
+	 * The same L-room with a doorway, moved to a non-zero origin. The sealed
+	 * pocket must stay dark: this is the physical counterpart of the CPU diff,
+	 * because a shadow ray that ignores the grid origin would light it up on
+	 * both the GPU and the reference.
+	 */
+	@Test
+	void doorwayStillBlocksAtNonZeroOrigin() {
+		Assumptions.assumeTrue(CudaRayTracer.available(), "CUDA unavailable");
+		float originX = 100.0f;
+		float originY = 64.0f;
+		float originZ = -200.0f;
+		AcousticVoxelGrid grid = lRoomWithDoor(originX, originY, originZ);
+		List<CudaRayTracer.Speaker> speakers = List.of(
+			new CudaRayTracer.Speaker(12.5f + originX, 2.0f + originY,
+				5.0f + originZ, 0, 1.0f),
+			new CudaRayTracer.Speaker(5.0f + originX, 3.0f + originY,
+				14.0f + originZ, 1, 1.0f));
+
+		CudaRayTracer tracer = new CudaRayTracer();
+		try {
+			tracer.upload(grid);
+			assertTrue(tracer.hasGrid(), "grid must be uploaded");
+			float listenerX = 5.0f + originX;
+			float listenerY = 3.0f + originY;
+			float listenerZ = 5.0f + originZ;
+			float metersPerBlock = 0.75f;
+			CudaRayTracer.Hit[] gpu = tracer.trace(listenerX, listenerY,
+				listenerZ, 2048, 6, MAX_DISTANCE_METERS, metersPerBlock,
+				speakers);
+			CudaRayTracer.Hit[] cpu = CpuRayTraceReference.trace(grid,
+				listenerX, listenerY, listenerZ, 2048, 6,
+				MAX_DISTANCE_METERS, metersPerBlock, speakers);
+
+			int gpuDoor = countChannelAny(gpu, 0);
+			int gpuWall = countChannelAny(gpu, 1);
+			assertEquals(countChannelAny(cpu, 0), gpuDoor,
+				"doorway connection count must match the CPU reference");
+			assertEquals(countChannelAny(cpu, 1), gpuWall,
+				"sealed-wall connection count must match the CPU reference");
+			assertTrue(gpuDoor > 0,
+				"the doorway must connect at a non-zero origin, got "
+					+ gpuDoor);
+			assertEquals(0, gpuWall,
+				"the sealed pocket must never connect at a non-zero origin,"
+					+ " got " + gpuWall);
+			System.out.printf(Locale.ROOT,
+				"[origin-l-room] cornerDoor=%d cornerWall=%d%n", gpuDoor,
+				gpuWall);
+		} finally {
+			tracer.close();
+		}
+	}
+
+	/**
+	 * Ray-count independence: the kernel scales every NEE amplitude by
+	 * {@code 1/sqrt(rays)}, and the bins add {@code gain^2}, so the pass energy
+	 * of a 512-ray pass and a 4096-ray pass must agree within sampling noise.
+	 * Before the normalization this ratio grew linearly with the ray count.
+	 */
+	@Test
+	void rayCountDoesNotChangeTheBinnedEnergy() {
+		Assumptions.assumeTrue(CudaRayTracer.available(), "CUDA unavailable");
+		AcousticVoxelGrid grid = goldenRoom();
+		List<CudaRayTracer.Speaker> speakers = goldenSpeakers();
+		CudaRayTracer tracer = new CudaRayTracer();
+		try {
+			tracer.upload(grid);
+			assertTrue(tracer.hasGrid(), "grid must be uploaded");
+			double low = passEnergy(tracer, speakers, 512);
+			double high = passEnergy(tracer, speakers, 4096);
+			assertTrue(low > 0.0 && high > 0.0,
+				"both ray budgets must light the late field");
+			double relative = Math.abs(high - low) / Math.max(low, high);
+			// Without the 1/rays normalization the two totals differ by 8x
+			// (4096/512); with it they must land in the same order.
+			double unnormalizedRatio = (high * 4096.0) / (low * 512.0);
+			System.out.printf(Locale.ROOT,
+				"[rays] 512=%.6e 4096=%.6e relative=%.4f"
+					+ " rawEnergyRatio(no norm)=%.2f%n",
+				low, high, relative, unnormalizedRatio);
+			assertTrue(relative < 0.20,
+				"512 vs 4096 ray energy must agree within 20%: 512=" + low
+					+ " 4096=" + high + " relative=" + relative);
+		} finally {
+			tracer.close();
+		}
+	}
+
+	/** One pass at the given ray budget, folded into fresh bins. */
+	private static double passEnergy(CudaRayTracer tracer,
+									 List<CudaRayTracer.Speaker> speakers,
+									 int rays) {
+		CudaRayTracer.Hit[] hits = tracer.trace(LISTENER_X, LISTENER_Y,
+			LISTENER_Z, rays, BOUNCES, MAX_DISTANCE_METERS,
+			METERS_PER_BLOCK, speakers);
+		RtLateFieldBins bins = new RtLateFieldBins();
+		fold(bins, hits);
+		bins.finishPass();
+		return bins.meanEnergy();
 	}
 
 	/**
@@ -398,6 +672,165 @@ class RayTraceGoldenRoomTest {
 		}
 	}
 
+	/**
+	 * R4d: the GPU EDR must be the exact atomic sum of the per-hit channel
+	 * band power, so the host can use it without re-folding every record.
+	 */
+	@Test
+	void gpuEdrMatchesTheHostReduction() {
+		Assumptions.assumeTrue(CudaRayTracer.available(), "CUDA unavailable");
+		AcousticVoxelGrid grid = goldenRoom();
+		List<CudaRayTracer.Speaker> speakers = goldenSpeakers();
+		CudaRayTracer tracer = new CudaRayTracer();
+		try {
+			tracer.upload(grid);
+			assertTrue(tracer.hasGrid(), "grid must be uploaded");
+			CudaRayTracer.TraceResult trace = tracer.traceWithEdr(
+				LISTENER_X, LISTENER_Y, LISTENER_Z, RAYS, BOUNCES,
+				MAX_DISTANCE_METERS, METERS_PER_BLOCK, speakers, 0.0f,
+				CudaRayTracer.DEFAULT_MIN_ORDER,
+				CudaRayTracer.NORM_FOUR_PI_OVER_RAYS, null);
+			assertEquals(CudaRayTracer.EDR_VALUES, trace.edr().length);
+
+			float[] expected = new float[CudaRayTracer.EDR_VALUES];
+			int bins = CudaRayTracer.EDR_TIME_BINS;
+			int bands = HighFrequencyBands.COUNT;
+			int connected = 0;
+			for (CudaRayTracer.Hit hit : trace.hits()) {
+				if (hit.energy() <= 0.0f || hit.bands() == null) {
+					continue;
+				}
+				for (int channel = 0; channel < 6; channel++) {
+					float gain = hit.channelGain(channel);
+					if (!(gain > 0.0f)) {
+						continue;
+					}
+					int bin = (int) (hit.channelDelay(channel)
+						/ CudaRayTracer.EDR_BIN_SECONDS);
+					if (bin < 0 || bin >= bins) {
+						continue;
+					}
+					connected++;
+					int base = (channel * bins + bin) * bands;
+					for (int band = 0; band < bands; band++) {
+						float value = hit.bands()[band];
+						expected[base + band] += gain * gain * value * value;
+					}
+				}
+			}
+			assertTrue(connected > 0, "the room must feed the EDR");
+			double peak = 0.0;
+			double maxDelta = 0.0;
+			int gpuNan = 0;
+			int expectedNan = 0;
+			for (int i = 0; i < expected.length; i++) {
+				if (Float.isNaN(trace.edr()[i])) {
+					gpuNan++;
+				}
+				if (Float.isNaN(expected[i])) {
+					expectedNan++;
+				}
+				peak = Math.max(peak, expected[i]);
+				maxDelta = Math.max(maxDelta,
+					Math.abs((double) trace.edr()[i] - expected[i]));
+			}
+			assertTrue(peak > 0.0, "EDR must contain energy");
+			double gpuPeak = 0.0;
+			int gpuPeakIndex = -1;
+			for (int i = 0; i < trace.edr().length; i++) {
+				double value = Math.abs(trace.edr()[i]);
+				if (value > gpuPeak) {
+					gpuPeak = value;
+					gpuPeakIndex = i;
+				}
+			}
+			assertTrue(maxDelta / peak < 1.0e-4,
+				"EDR mismatch: peak=" + peak + " delta=" + maxDelta
+					+ " gpuNaN=" + gpuNan + " expectedNaN=" + expectedNan
+					+ " gpuPeak=" + gpuPeak + " at " + gpuPeakIndex
+					+ " expectedThere=" + (gpuPeakIndex >= 0
+						? expected[gpuPeakIndex] : 0.0f));
+			System.out.printf(Locale.ROOT,
+				"[edr] connected=%d entries=%d peak=%.6e maxDelta=%.3e%n",
+				connected, expected.length, peak, maxDelta);
+		} finally {
+			tracer.close();
+		}
+	}
+
+	/**
+	 * R4c2: the kernel must accumulate the six-band transmission along every
+	 * path exactly like the CPU oracle, and air absorption must tilt the late
+	 * field down at 20 kHz relative to 1 kHz.
+	 */
+	@Test
+	void sixBandTiltMatchesCpuReference() {
+		Assumptions.assumeTrue(CudaRayTracer.available(), "CUDA unavailable");
+		AcousticVoxelGrid grid = goldenRoom();
+		List<CudaRayTracer.Speaker> speakers = goldenSpeakers();
+		float[] airAlpha = HighFrequencyBands.airAttenuationNepersPerMeter(
+			20.0, 50.0, 101.325);
+		CudaRayTracer tracer = new CudaRayTracer();
+		try {
+			tracer.upload(grid);
+			assertTrue(tracer.hasGrid(), "grid must be uploaded");
+			CudaRayTracer.Hit[] gpu = tracer.trace(LISTENER_X, LISTENER_Y,
+				LISTENER_Z, RAYS, BOUNCES, MAX_DISTANCE_METERS,
+				METERS_PER_BLOCK, speakers, 0.0f,
+				CudaRayTracer.DEFAULT_MIN_ORDER,
+				CudaRayTracer.NORM_FOUR_PI_OVER_RAYS, airAlpha);
+			CudaRayTracer.Hit[] cpu = CpuRayTraceReference.trace(grid,
+				LISTENER_X, LISTENER_Y, LISTENER_Z, RAYS, BOUNCES,
+				MAX_DISTANCE_METERS, METERS_PER_BLOCK, speakers, 0.0f,
+				CudaRayTracer.DEFAULT_MIN_ORDER, airAlpha);
+
+			double maxBandDelta = 0.0;
+			int banded = 0;
+			double lowSum = 0.0;
+			double highSum = 0.0;
+			int lateHits = 0;
+			for (int i = 0; i < gpu.length; i++) {
+				CudaRayTracer.Hit g = gpu[i];
+				CudaRayTracer.Hit c = cpu[i];
+				if (!(g.energy() > 0.0f)) {
+					assertTrue(c.bands() == null || c.energy() <= 0.0f,
+						"slot " + i + " bands on a miss");
+					continue;
+				}
+				assertTrue(g.bands() != null, "slot " + i + " missing bands");
+				assertEquals(HighFrequencyBands.COUNT, g.bands().length);
+				banded++;
+				for (int band = 0; band < HighFrequencyBands.COUNT; band++) {
+					double delta = Math.abs((double) g.bands()[band]
+						- c.bands()[band]);
+					maxBandDelta = Math.max(maxBandDelta, delta);
+					assertTrue(delta < 0.02,
+						"slot " + i + " band " + band + " delta " + delta);
+				}
+				if (g.order() >= CudaRayTracer.DEFAULT_MIN_ORDER) {
+					lowSum += g.bands()[0];
+					highSum += g.bands()[5];
+					lateHits++;
+				}
+			}
+			assertTrue(banded > 0, "the golden room must produce banded hits");
+			assertTrue(lateHits > 0, "the late field must produce banded hits");
+			double low = lowSum / lateHits;
+			double high = highSum / lateHits;
+			System.out.printf(Locale.ROOT,
+				"[bands] hits=%d late=%d maxDelta=%.3e mean1k=%.4f"
+					+ " mean20k=%.4f%n",
+				banded, lateHits, maxBandDelta, low, high);
+			assertTrue(low > 0.5 && low < 2.0,
+				"1 kHz is the mid reference band, got " + low);
+			assertTrue(high < low,
+				"20 kHz must lose more to air and materials: 1k=" + low
+					+ " 20k=" + high);
+		} finally {
+			tracer.close();
+		}
+	}
+
 	private static CudaRayTracer.Hit[] rayTrace(AcousticVoxelGrid grid,
 												CudaRayTracer tracer,
 												int rays, float offset) {
@@ -414,11 +847,19 @@ class RayTraceGoldenRoomTest {
 	/** Folds the order >= 3 connected hits the way the playback host does. */
 	private static void fold(RtLateFieldBins bins, CudaRayTracer.Hit[] hits) {
 		for (CudaRayTracer.Hit hit : hits) {
-			if (hit.order() < 3 || hit.channel() < 0
-				|| !(hit.gain() > 0.0f)) {
+			if (hit.order() < 3) {
 				continue;
 			}
-			bins.accumulate(hit, hit.delaySeconds());
+			for (int channel = 0; channel < RtLateFieldBins.CHANNELS;
+				 channel++) {
+				float gain = hit.channelGain(channel);
+				if (!(gain > 1.0e-9f)) {
+					continue;
+				}
+				bins.add(channel, hit.channelDelay(channel), hit.dirX(),
+					hit.dirY(), hit.dirZ(), gain, hit.high(), hit.order(),
+					hit.material());
+			}
 		}
 	}
 
@@ -450,10 +891,18 @@ class RayTraceGoldenRoomTest {
 	}
 
 	private static List<CudaRayTracer.Speaker> goldenSpeakers() {
+		return goldenSpeakers(0.0f, 0.0f, 0.0f);
+	}
+
+	private static List<CudaRayTracer.Speaker> goldenSpeakers(
+		float originX, float originY, float originZ) {
 		return List.of(
-			new CudaRayTracer.Speaker(3.0f, 3.0f, 3.0f, 0, 1.0f),
-			new CudaRayTracer.Speaker(8.0f, 3.0f, 3.0f, 1, 1.0f),
-			new CudaRayTracer.Speaker(13.0f, 3.0f, 3.0f, 2, 1.0f));
+			new CudaRayTracer.Speaker(3.0f + originX, 3.0f + originY,
+				3.0f + originZ, 0, 1.0f),
+			new CudaRayTracer.Speaker(8.0f + originX, 3.0f + originY,
+				3.0f + originZ, 1, 1.0f),
+			new CudaRayTracer.Speaker(13.0f + originX, 3.0f + originY,
+				3.0f + originZ, 2, 1.0f));
 	}
 
 	private static int countChannel(CudaRayTracer.Hit[] hits, int channel) {
@@ -466,12 +915,29 @@ class RayTraceGoldenRoomTest {
 		return count;
 	}
 
+	/** Counts hits that fed a channel, regardless of which channel won. */
+	private static int countChannelAny(CudaRayTracer.Hit[] hits, int channel) {
+		int count = 0;
+		for (CudaRayTracer.Hit hit : hits) {
+			if (hit.channelGain(channel) > 1.0e-9f) {
+				count++;
+			}
+		}
+		return count;
+	}
+
+	private static AcousticVoxelGrid goldenRoom() {
+		return goldenRoom(0.0f, 0.0f, 0.0f);
+	}
+
 	/**
 	 * 16 x 8 x 16 closed box: four hard side walls plus a hard ceiling, and a
 	 * carpeted floor. Listener and speakers are placed at realistic ear
-	 * height, so the ray set is not axis-aligned.
+	 * height, so the ray set is not axis-aligned. {@code origin} moves the
+	 * whole room in world space without changing a single local coordinate.
 	 */
-	private static AcousticVoxelGrid goldenRoom() {
+	private static AcousticVoxelGrid goldenRoom(float originX, float originY,
+												float originZ) {
 		int sx = 16;
 		int sy = 8;
 		int sz = 16;
@@ -512,7 +978,7 @@ class RayTraceGoldenRoomTest {
 			}
 		}
 		return AcousticVoxelGrid.of(solid, reflect, scatter, high, materialId,
-			materials, sx, sy, sz, 0.0f, 0.0f, 0.0f);
+			materials, sx, sy, sz, originX, originY, originZ);
 	}
 
 	/**
@@ -521,6 +987,12 @@ class RayTraceGoldenRoomTest {
 	 * air volumes are carved out, so the walls are guaranteed closed.
 	 */
 	private static AcousticVoxelGrid lRoomWithDoor() {
+		return lRoomWithDoor(0.0f, 0.0f, 0.0f);
+	}
+
+	private static AcousticVoxelGrid lRoomWithDoor(float originX,
+												   float originY,
+												   float originZ) {
 		int sx = 20;
 		int sy = 10;
 		int sz = 20;
@@ -548,7 +1020,7 @@ class RayTraceGoldenRoomTest {
 		List<AcousticMaterial> materials = List.of(
 			new AcousticMaterial("hard-wall", 0.1, 0.1, 0.1, 0.3));
 		return AcousticVoxelGrid.of(solid, reflect, scatter, high, materialId,
-			materials, sx, sy, sz, 0.0f, 0.0f, 0.0f);
+			materials, sx, sy, sz, originX, originY, originZ);
 	}
 
 	/** Sets cells in the inclusive box to air. */

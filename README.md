@@ -4,7 +4,9 @@
 
 当前版本：**Alpha 0.0.1**。
 
-当前状态：核心 P1 链路已可玩并通过游戏内验收：投影仪光学与 GUI、屏幕渲染/尺寸配置（含 64×64）、AV Receiver M1–M4、四种扬声器、物理 5.1 路由、线材配对、设备命名、可乘坐座位、Mod Menu 设置、遥控器扫描/远程访问与设备配对菜单。房间声学核心（A2 直达声、A2b 反射、A2c-R 统一 FIR、A3 几何晚期总线、世界尺度、输出限幅、多扬声器路由）也已通过游戏内验收；FDN 晚期混响为历史不通过并已删除。剩余重点：多屏/LAN、媒体轨/字幕、可变声道布局、接收器声学 GUI（A4）与低频管理（A5）。听者始终使用玩家实际位置/朝向，不使用皇帝位或声场校正。
+当前状态：核心 P1 链路已可玩并通过游戏内验收：投影仪光学与 GUI、屏幕渲染/尺寸配置（含 64×64）、AV Receiver M1–M4、四种扬声器、物理 5.1 路由、线材配对、设备命名、可乘坐座位、Mod Menu 设置、遥控器扫描/远程访问与设备配对菜单。房间声学 A1–A3 已通过游戏内验收；FDN 晚期混响为历史不通过并已删除。
+
+声学重构 R0/M0/R1/R2/R3/R4a–R4d0 已完成，全部 opt-in，生产默认未切换；下一步是 R4d1（FOA/GPU Peak）、R4e（BTMS/UTD）、R4f（扬声器高频指向性）。详细状态、命令和设计文档从 [docs/README.md](docs/README.md) 进入。剩余产品重点：多屏/LAN、媒体轨/字幕、可变声道布局与低频管理。听者始终使用玩家实际位置/朝向，不使用皇帝位或声场校正。
 
 ## 环境要求
 
@@ -64,25 +66,23 @@ $env:JAVA_HOME='<JDK-25+>'
 
 ## 文档
 
-- [交接清单](docs/HANDOFF.md)
-- [项目规划与架构](docs/PLANNING.md)
-- [客户端架构与目录边界](docs/design/ARCHITECTURE.md)
-- [待办列表](docs/TODO.md)
+- [文档入口](docs/README.md)
 - [游戏内指令说明](docs/COMMANDS.md)
+- [当前待办](docs/TODO.md)
+- [项目规划与架构](docs/PLANNING.md)
+- [声学重构总计划](docs/design/ACOUSTIC-REFACTOR-PLAN.md)
+- [R4 高频/EDR](docs/design/R4-HF-2026-12-03.md)
+- [客户端架构与目录边界](docs/design/ARCHITECTURE.md)
 - [第三方组件与许可](docs/THIRD-PARTY.md)
-- [P0 技术验证报告（历史）](docs/design/P0-SPIKE-REPORT.md)
-- [P0.5 投影/扬声器设计（历史）](docs/design/P05-DESIGN.md)
-- [投影仪 GUI 开发大纲](docs/design/PROJECTOR-GUI.md)
-- [AV Receiver 设计与迁移](docs/design/AV-RECEIVER.md)
-- [可变声道布局规划](docs/design/CHANNEL-LAYOUTS.md)
-- [音频声学规划](docs/design/AUDIO-ACOUSTICS.md)
 
 ## 目录结构
 
 ```text
 src/                 Fabric 模组源码
-docs/                规划、待办、指令文档、设计资料
-docs/design/         当前设计文档与 P0/P0.5 历史报告
+docs/                文档入口、规划、待办、指令、许可
+docs/design/         当前设计文档
+docs/design/reference/ 历史实现/设计 rationale
+docs/archive/        已归档文档（P0/A3/旧交接）
 docs/assets/         文档截图
 spike/               独立的 P0 JavaCV 基准工程（历史验证用）
 ```

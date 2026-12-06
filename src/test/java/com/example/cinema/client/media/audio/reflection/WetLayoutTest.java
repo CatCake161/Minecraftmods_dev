@@ -252,6 +252,26 @@ class WetLayoutTest {
 		assertEquals(0, layout.activeCount());
 	}
 
+	@Test
+	void physicalOnlyLayoutHasNoGhostsAndKeepsSourceIndices() {
+		WetLayout.Builder builder = new WetLayout.Builder();
+		builder.setGhostsEnabled(false);
+		float[][] speakers = layout();
+		int[] channels = {0, 1, 2, 3, 4, 5};
+		WetLayout.Layout layout = builder.build(
+			List.of(tap(2, 0.8f, 0.1f, -0.4f, 1.0)),
+			speakers, channels, 0L);
+
+		assertEquals(6, layout.pointCount());
+		assertEquals(5, layout.physicalCount());
+		for (WetLayout.Point point : layout.points()) {
+			assertFalse(point.kind() == WetLayout.Kind.GHOST);
+		}
+		assertEquals(0, layout.sourceIndex(0));
+		assertEquals(5, layout.sourceIndex(4));
+		assertEquals(3, layout.sourceIndex(layout.lfeIndices()[0]));
+	}
+
 	private static LateReflectionBus.Tap tap(int order, float x, float y,
 											 float z, double gain) {
 		float[] direction = normalize(x, y, z);

@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Random;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -352,6 +353,32 @@ class LateReflectionBusTest {
 		assertEquals(1, tap.outputChannels().length);
 		assertEquals(2, tap.outputChannels()[0]);
 		assertEquals(1.0f, tap.outputWeights()[0], 1.0e-6);
+	}
+
+	@Test
+	void tapBandsSurviveCopyHelpersAndEquality() {
+		float[] bands = {1.0f, 0.8f, 0.5f, 0.25f, 0.1f, 0.05f};
+		LateReflectionBus.Tap tap = new LateReflectionBus.Tap(0, 0.010, 1.0,
+			7_000.0, new float[]{0.0f, 0.0f, -1.0f}, new int[]{0},
+			new float[]{1.0f}, "rt:0", MaterialReflectionFilter.FLAT, 0,
+			bands);
+		LateReflectionBus.Tap copy = tap.withOrder(3);
+		assertEquals(3, copy.order());
+		assertArrayEquals(bands, copy.bands(), 1.0e-6f);
+		assertArrayEquals(bands, tap.withOutput(new int[]{1},
+			new float[]{1.0f}).bands(), 1.0e-6f);
+		assertArrayEquals(bands, tap.withDirection(new float[]{1.0f, 0.0f,
+			0.0f}).bands(), 1.0e-6f);
+		assertEquals(tap, tap.withOrder(0));
+		assertEquals(tap.hashCode(), tap.withOrder(0).hashCode());
+
+		float[] clamped = {10.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+		LateReflectionBus.Tap limited = new LateReflectionBus.Tap(0, 0.0,
+			1.0, 7_000.0, new float[]{0.0f, 0.0f, -1.0f}, new int[]{0},
+			new float[]{1.0f}, "rt:0", MaterialReflectionFilter.FLAT, 0,
+			clamped);
+		assertEquals(8.0f, limited.bands()[0], 1.0e-6f);
+		assertEquals(1.0e-3f, limited.bands()[1], 1.0e-6f);
 	}
 
 	@Test

@@ -4,8 +4,8 @@
 
 完整的测试数据、结论和渲染坑见：
 
-- [P0 技术验证报告](../docs/design/P0-SPIKE-REPORT.md)
-- [P0.5 投影/扬声器设计](../docs/design/P05-DESIGN.md)
+- [P0 技术验证报告](../docs/archive/P0-SPIKE-REPORT.md)
+- [P0.5 投影/扬声器设计](../docs/archive/P05-DESIGN.md)
 
 运行方式（在仓库根目录）：
 

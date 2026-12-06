@@ -146,12 +146,13 @@ public final class WetLayout {
 		private final Vbap.Panner allPanner;
 		private final Vbap.Panner physicalPanner;
 		private final int[] physicalIndices;
+		private final int[] sourceIndices;
 
 		private Layout(float[][] worldPositions, float[][] positions,
 					   boolean[] active, int[] orders, int physicalCount,
 					   int[] lfeIndices, int[] activeIndices,
 					   Vbap.Panner allPanner, Vbap.Panner physicalPanner,
-					   int[] physicalIndices) {
+					   int[] physicalIndices, int[] sourceIndices) {
 			this.worldPositions = worldPositions;
 			this.positions = positions;
 			this.active = active;
@@ -162,11 +163,13 @@ public final class WetLayout {
 			this.allPanner = allPanner;
 			this.physicalPanner = physicalPanner;
 			this.physicalIndices = physicalIndices;
+			this.sourceIndices = sourceIndices;
 		}
 
 		private static Layout empty() {
 			return new Layout(new float[0][], new float[0][], new boolean[0],
-				new int[0], 0, new int[0], new int[0], null, null, new int[0]);
+				new int[0], 0, new int[0], new int[0], null, null, new int[0],
+				new int[0]);
 		}
 
 		public int pointCount() {
@@ -184,6 +187,12 @@ public final class WetLayout {
 
 		public int[] lfeIndices() {
 			return lfeIndices.clone();
+		}
+
+		/** Original physical-speaker index for a point, or -1 for a ghost. */
+		public int sourceIndex(int point) {
+			return point >= 0 && point < sourceIndices.length
+				? sourceIndices[point] : -1;
 		}
 
 		public boolean isLfeIndex(int index) {
@@ -271,7 +280,13 @@ public final class WetLayout {
 	public static final class Builder {
 		private final List<GhostTrack> tracks = new ArrayList<>();
 		private boolean initialized;
+		private boolean ghostsEnabled = true;
 		private long lastBuildMillis;
+
+		public Builder setGhostsEnabled(boolean enabled) {
+			ghostsEnabled = enabled;
+			return this;
+		}
 
 		public Layout build(List<LateReflectionBus.Tap> taps,
 							float[][] speakerWorldPositions,
@@ -297,6 +312,8 @@ public final class WetLayout {
 			Frame basis = frame == null ? Frame.identity() : frame;
 			List<float[]> physicalWorld = new ArrayList<>();
 			List<float[]> lfeWorlds = new ArrayList<>();
+			List<Integer> physicalSources = new ArrayList<>();
+			List<Integer> lfeSources = new ArrayList<>();
 			int speakerCount = speakerWorldPositions == null ? 0
 				: speakerWorldPositions.length;
 			for (int index = 0; index < speakerCount; index++) {
@@ -312,9 +329,11 @@ public final class WetLayout {
 				}
 				if (channel == Vbap.LFE_CHANNEL) {
 					lfeWorlds.add(position.clone());
+					lfeSources.add(index);
 					continue;
 				}
 				physicalWorld.add(position.clone());
+				physicalSources.add(index);
 				if (physicalWorld.size() >= MAX_POINTS) {
 					break;
 				}
@@ -324,8 +343,8 @@ public final class WetLayout {
 			int physicalCount = Math.min(physicalWorld.size(), nonLfeCapacity);
 			int lfeCount = Math.min(lfeWorlds.size(),
 				MAX_POINTS - physicalCount);
-			int ghostCapacity = Math.max(0,
-				MAX_POINTS - physicalCount - lfeCount);
+			int ghostCapacity = ghostsEnabled ? Math.max(0,
+				MAX_POINTS - physicalCount - lfeCount) : 0;
 			int[] lfeIndices = new int[lfeCount];
 			float radius = ghostRadius(physicalWorld, basis.origin());
 			List<GhostSource> sources = ghostSources(taps);
@@ -338,10 +357,13 @@ public final class WetLayout {
 				new float[physicalCount + lfeCount + ghostCapacity][];
 			boolean[] active = new boolean[worldPositions.length];
 			int[] orders = new int[worldPositions.length];
+			int[] sourceIndices = new int[worldPositions.length];
+			java.util.Arrays.fill(sourceIndices, -1);
 			for (int index = 0; index < physicalCount; index++) {
 				worldPositions[index] = physicalWorld.get(index);
 				localPositions[index] = basis.toLocal(worldPositions[index]);
 				active[index] = true;
+				sourceIndices[index] = physicalSources.get(index);
 			}
 			for (int index = 0; index < lfeCount; index++) {
 				int target = physicalCount + index;
@@ -349,6 +371,7 @@ public final class WetLayout {
 				worldPositions[target] = lfeWorlds.get(index);
 				localPositions[target] = basis.toLocal(worldPositions[target]);
 				active[target] = true;
+				sourceIndices[target] = lfeSources.get(index);
 			}
 			int ghostBase = physicalCount + lfeCount;
 			for (GhostTrack track : tracks) {
@@ -375,7 +398,7 @@ public final class WetLayout {
 				}
 			}
 			return createLayout(worldPositions, localPositions, active, orders,
-				physicalCount, lfeIndices);
+				physicalCount, lfeIndices, sourceIndices);
 		}
 
 		public void clear() {
@@ -387,7 +410,7 @@ public final class WetLayout {
 		private Layout createLayout(float[][] worldPositions,
 									float[][] positions, boolean[] active,
 									int[] orders, int physicalCount,
-									int[] lfeIndices) {
+									int[] lfeIndices, int[] sourceIndices) {
 			boolean[] lfeMask = new boolean[positions.length];
 			for (int index : lfeIndices) {
 				if (index >= 0 && index < lfeMask.length) {
@@ -424,7 +447,7 @@ public final class WetLayout {
 				? null : Vbap.pannerPoints(physicalActivePositions);
 			return new Layout(worldPositions, positions, active, orders,
 				physicalCount, lfeIndices, activeIndices, allPanner,
-				physicalPanner, physicalIndices);
+				physicalPanner, physicalIndices, sourceIndices);
 		}
 
 		private List<GhostSource> ghostSources(

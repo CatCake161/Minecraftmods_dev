@@ -66,6 +66,14 @@ public final class ClientHelpCommand {
 			"§e/cinema_audio_spike§f  运行 5.1/OpenAL 测试",
 			"§e/cinema_efx_spike§f  运行 A0 EFX/EAXReverb 能力测试",
 			"§e/cinema_acoustics§f  输出 A1 房间/材质/扬声器快照",
+			"§e/cinema_ir [秒]§f  通过 loopback 测量听者位置 IR（WAV）",
+			"§e/cinema_ir export§f  导出 R1 direct / R2 late / R3 low / R4 bands 原始 RIR",
+			"§e/cinema_rir [status|on|off|reset]§f  查看/切换 R1 连续 RIR direct 路径（默认关闭）",
+			"§e/cinema_rir late [on|off]§f  切换 R2 晚场到物理扬声器映射（默认关闭）",
+			"§e/cinema_rir low <bundle|wav>§f  加载预计算低频 RIR（R3a）",
+			"§e/cinema_rir low all <bundle>§f  加载并启用每扬声器低频 RIR",
+			"§e/cinema_rir low on|off|gain <dB>§f  切换/调整 R3 低频路径",
+			"§e/cinema_m0 export [名字]§f  导出 PFFDTD 离线验证包（见 docs/design/M0-PFFDTD-VALIDATION.md）",
 			"§7找不到新命令时重启客户端；帮助命令本身不会修改世界。"
 		),
 		List.of(

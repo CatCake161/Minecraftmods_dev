@@ -5,6 +5,7 @@ import com.example.cinema.client.media.audio.acousticfir.MaterialReflectionFilte
 import com.example.cinema.client.media.audio.acoustics.path.ReflectionPathTap;
 import com.example.cinema.client.media.audio.acoustics.room.AcousticMaterial;
 import com.example.cinema.client.media.audio.dsp.Biquad;
+import com.example.cinema.client.media.audio.dsp.HighFrequencyBands;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -104,14 +105,18 @@ public final class LateReflectionBus {
 	 * through the current listener frame); {@code outputChannels}/
 	 * {@code outputWeights} carry the energy-normalized VBAP mapping for the
 	 * dynamic wet layout. Empty or invalid output arrays fall back to the
-	 * input channel with weight 1.0.
+	 * input channel with weight 1.0. {@code bands} is the optional six-band
+	 * spectral tilt measured by the ray tracer; only the RIR baker consumes
+	 * it, the discrete bus keeps using {@code dampingHz}/{@code materialFilter}.
 	 */
 	public record Tap(int channel, double delaySeconds, double gain,
 					  double dampingHz, float[] direction,
 					  int[] outputChannels, float[] outputWeights,
 					  String key, MaterialReflectionFilter materialFilter,
-					  int order) {
+					  int order, float[] bands) {
 		private static final float MIN_WEIGHT = 1.0e-6f;
+		private static final double MIN_BAND = 1.0e-3;
+		private static final double MAX_BAND = 8.0;
 
 		public Tap {
 			key = key == null ? "" : key;
@@ -125,6 +130,18 @@ public final class LateReflectionBus {
 			dampingHz = Double.isFinite(dampingHz) && dampingHz > 0.0
 				? dampingHz : DEFAULT_DAMPING_HZ;
 			direction = normalizeDirection(direction);
+			if (bands != null && bands.length == HighFrequencyBands.COUNT) {
+				float[] copy = new float[HighFrequencyBands.COUNT];
+				for (int i = 0; i < copy.length; i++) {
+					double value = bands[i];
+					copy[i] = (float) (Double.isFinite(value)
+						? Math.max(MIN_BAND, Math.min(MAX_BAND, value))
+						: 1.0);
+				}
+				bands = copy;
+			} else {
+				bands = null;
+			}
 			int[] channels = new int[MAX_OUTPUT_CHANNELS];
 			float[] weights = new float[MAX_OUTPUT_CHANNELS];
 			int count = 0;
@@ -171,6 +188,16 @@ public final class LateReflectionBus {
 			}
 		}
 
+		/** Canonical-arity form without band data: bands() stays null. */
+		public Tap(int channel, double delaySeconds, double gain,
+				   double dampingHz, float[] direction, int[] outputChannels,
+				   float[] outputWeights, String key,
+				   MaterialReflectionFilter materialFilter, int order) {
+			this(channel, delaySeconds, gain, dampingHz, direction,
+				outputChannels, outputWeights, key, materialFilter, order,
+				null);
+		}
+
 		public Tap(int channel, double delaySeconds, double gain,
 				   double dampingHz, float[] direction, int[] outputChannels,
 				   float[] outputWeights) {
@@ -214,18 +241,19 @@ public final class LateReflectionBus {
 
 		public Tap withOutput(int[] channels, float[] weights) {
 			return new Tap(channel, delaySeconds, gain, dampingHz, direction,
-				channels, weights, key, materialFilter, order);
+				channels, weights, key, materialFilter, order, bands);
 		}
 
 		public Tap withDirection(float[] newDirection) {
 			return new Tap(channel, delaySeconds, gain, dampingHz,
 				newDirection, outputChannels, outputWeights, key,
-				materialFilter, order);
+				materialFilter, order, bands);
 		}
 
 		public Tap withOrder(int value) {
 			return new Tap(channel, delaySeconds, gain, dampingHz, direction,
-				outputChannels, outputWeights, key, materialFilter, value);
+				outputChannels, outputWeights, key, materialFilter, value,
+				bands);
 		}
 
 		public static Tap fromPath(ReflectionPathTap path) {
@@ -299,7 +327,8 @@ public final class LateReflectionBus {
 				&& Objects.equals(materialFilter, other.materialFilter)
 				&& Arrays.equals(direction, other.direction)
 				&& Arrays.equals(outputChannels, other.outputChannels)
-				&& Arrays.equals(outputWeights, other.outputWeights);
+				&& Arrays.equals(outputWeights, other.outputWeights)
+				&& Arrays.equals(bands, other.bands);
 		}
 
 		@Override
@@ -314,6 +343,7 @@ public final class LateReflectionBus {
 			result = 31 * result + Arrays.hashCode(direction);
 			result = 31 * result + Arrays.hashCode(outputChannels);
 			result = 31 * result + Arrays.hashCode(outputWeights);
+			result = 31 * result + Arrays.hashCode(bands);
 			return result;
 		}
 

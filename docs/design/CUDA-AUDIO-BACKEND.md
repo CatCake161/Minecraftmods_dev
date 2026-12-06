@@ -316,7 +316,7 @@ FirBackend chooseBackend() {
   - 高阶路径求解仍在 render thread；`latePathStepBudgetMillis=4` 时每 tick 可能有 4 ms 峰值。
   - 后续 order-3/4 late-field ray tracing 计划使用 **CUDA 硬件加速**（更高阶叠加、
     更多 rays/bounces、时间累积），order-1/2 早期反射仍用 image solver。详见
-    [LATE-PATH-SOLVER-PERFORMANCE.md](LATE-PATH-SOLVER-PERFORMANCE.md)。
+    [LATE-PATH-SOLVER-PERFORMANCE.md](reference/LATE-PATH-SOLVER-PERFORMANCE.md)。
 
 ## 11. 未决问题
 

@@ -44,7 +44,7 @@ public final class CinemaConfigScreen extends Screen {
 	private static final int AUDIO_LATE_HEADER_Y = 4 * ROW_SPACING;
 	private static final int AUDIO_LATE_ROW_Y = AUDIO_LATE_HEADER_Y + 11;
 	private static final int AUDIO_SCATTER_HEADER_Y =
-		AUDIO_LATE_ROW_Y + 3 * ROW_SPACING;
+		AUDIO_LATE_ROW_Y + 2 * ROW_SPACING;
 	private static final int AUDIO_SCATTER_ROW_Y = AUDIO_SCATTER_HEADER_Y + 11;
 	private static final int AUDIO_NOTES_Y = AUDIO_SCATTER_ROW_Y + 24;
 	/** Pages holding a single group reserve this much for its section label. */
@@ -90,7 +90,6 @@ public final class CinemaConfigScreen extends Screen {
 	private int draftRayTraceRays;
 	private int draftRayTraceBounces;
 	private int draftRayTraceAccumulation;
-	private double draftLateFloorDb;
 	private int draftReflectionUpdateMillis;
 	private double draftReflectionMoveThresholdMeters;
 	private int draftLateReflectionUpdateMillis;
@@ -135,7 +134,6 @@ public final class CinemaConfigScreen extends Screen {
 		draftRayTraceRays = config.rayTraceRays();
 		draftRayTraceBounces = config.rayTraceBounces();
 		draftRayTraceAccumulation = config.rayTraceAccumulation();
-		draftLateFloorDb = config.lateFloorDb();
 		draftReflectionUpdateMillis = config.reflectionUpdateMillis();
 		draftReflectionMoveThresholdMeters =
 			config.reflectionMoveThresholdMeters();
@@ -264,16 +262,6 @@ public final class CinemaConfigScreen extends Screen {
 			+ "with low-shelf / peak / high-shelf PEQ instead of the old single "
 			+ "one-pole damping. Off keeps the previous sound. "
 			+ "/cinema_acoustics materialeq also toggles it.");
-		ValueSlider lateFloor = valueSlider(contentLeft,
-			contentTop + AUDIO_LATE_ROW_Y + 2 * ROW_SPACING, contentWidth,
-			"Order 2-4 floor: %+.0f dB re direct",
-			CinemaClientConfig.MIN_LATE_FLOOR_DB,
-			CinemaClientConfig.MAX_LATE_FLOOR_DB, 1.0, draftLateFloorDb,
-			value -> draftLateFloorDb = value);
-		tooltip(lateFloor, "Order-2/3/4 paths below this level relative to the "
-			+ "total direct sound at the listener are dropped. -60 dB stops the "
-			+ "tail after one RT60, which is also used as the higher-order delay "
-			+ "cap.");
 		Button scattering = toggle(contentLeft,
 			contentTop + AUDIO_SCATTER_ROW_Y, contentWidth,
 			"First-order scattering", () -> draftScatteringEnabled,
@@ -583,7 +571,6 @@ public final class CinemaConfigScreen extends Screen {
 		draftRayTraceBounces = CinemaClientConfig.DEFAULT_RAY_TRACE_BOUNCES;
 		draftRayTraceAccumulation =
 			CinemaClientConfig.DEFAULT_RAY_TRACE_ACCUMULATION;
-		draftLateFloorDb = CinemaClientConfig.DEFAULT_LATE_FLOOR_DB;
 		draftReflectionUpdateMillis =
 			CinemaClientConfig.DEFAULT_REFLECTION_UPDATE_MILLIS;
 		draftReflectionMoveThresholdMeters =
@@ -660,7 +647,6 @@ public final class CinemaConfigScreen extends Screen {
 		config.setRayTraceRays(draftRayTraceRays);
 		config.setRayTraceBounces(draftRayTraceBounces);
 		config.setRayTraceAccumulation(draftRayTraceAccumulation);
-		config.setLateFloorDb(draftLateFloorDb);
 		config.setReflectionUpdateMillis(draftReflectionUpdateMillis);
 		config.setReflectionMoveThresholdMeters(
 			draftReflectionMoveThresholdMeters);

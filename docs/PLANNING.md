@@ -1,6 +1,6 @@
 # Cinema 项目规划
 
-> 本文是长期规划与架构记录。新会话先读 [HANDOFF.md](HANDOFF.md)。可执行任务见 [TODO.md](TODO.md)，指令说明见 [COMMANDS.md](COMMANDS.md)。
+> 本文是长期规划与架构记录。新会话先读 [README.md](README.md)（文档入口），再看 [TODO.md](TODO.md) 与 [design/ACOUSTIC-REFACTOR-PLAN.md](design/ACOUSTIC-REFACTOR-PLAN.md)。
 > 客户端目录目标与线程/数据流边界见 [design/ARCHITECTURE.md](design/ARCHITECTURE.md)。
 
 ## 1. 项目范围
@@ -40,7 +40,7 @@ AV Receiver（权威媒体单元）
 
 解码、播放状态、媒体选择和音画时钟已迁入 AV Receiver：客户端 `AvReceiverPlaybackManager` 按接收器状态驱动独立 `CinemaPlayer` 实例，视频经投影仪路由到屏幕。每个接收器持有独立 `CinemaAudioEngine`（独立 OpenAL context），两个接收器可同时播放；M4 已把配对扬声器按 FL/FR/FC/LFE/BL/BR 路由到物理位置。
 
-客户端声学层（A2 直达声、A2b 反射几何/播放、A2c-R 统一直达/反射 FIR、A3 几何晚期总线均已通过游戏内验收，FDN 已删除、几何总线默认关闭；详见 [AUDIO-ACOUSTICS.md](design/AUDIO-ACOUSTICS.md)）：
+客户端声学层（A2 直达声、A2b 反射几何/播放、A2c-R 统一直达/反射 FIR、A3 几何晚期总线均已通过游戏内验收，FDN 已删除、几何总线默认关闭；详见 [AUDIO-ACOUSTICS.md](design/reference/AUDIO-ACOUSTICS.md)）：
 
 > 声学模拟（EFX/早期反射/晚期混响/Spinorama 指向性原型）统一在 `acoustic-simulation` 分支开发，`main` 保持可玩的稳定基线；只有通过游戏内听感验收的部分才分段合并回 `main`。
 
@@ -59,7 +59,7 @@ AV Receiver（权威媒体单元）
 - 空气吸收开关/温湿度放 Mod Menu（客户端）；直达声和反射声共用同一套 on-axis/指向性/`overallGain` 语义；反射 FIR 已合并空气、材质和遮挡低通，一阶反射保持全频带，不再使用反射 biquad 或 Schroeder 滤波。所有电平由物理模拟/房间校准决定，不提供 early/late gain trim；Mod Menu `Performance` 页只调求解性能与限幅器，并查看 JVM 进程 CPU。
 - 只做扬声器箱体指向性，不做原始声源指向性；5.1 bus 已混合，无法从混音恢复每个原始声源方向。
 - **2026-11-08 A3 FDN 验收结论：不通过，FDN 已删除。** 高频“沙沙”、低频不足、整体音色不平衡；2026-11-12 已彻底移除 64-line FDN、RT60/pre-delay/DC 高通/阻尼/Hadamard 去相关及相关测试。**几何 `LateReflectionBus` 是另一条实现，已于 2026-11-14 通过游戏内验收**，两者不要混淆。`DEFAULT_LATE_REVERB=false`，默认只保留直达 + 一阶反射；`CinemaAudioEngine` 仅在启用时创建 wet source。低频模态/SBIR 仍归 A5。
-- 晚期尾音当前由 geometric `LateReflectionBus` 生成：order-2/3/4 几何路径、动态 wet 点（物理扬声器 + 1/2/3/4 阶 ghost，上限 24）、每 tap delay/gain/damping；最强路径作为 premium 使用独立 `ReflectionSource` 和 4096-tap FIR，其余进入 bus 并按真实扬声器布局做 VBAP（方向 listener → 最后反射点，能量归一化权重，ghost 点保证凸包完整，LFE 不作为普通输出目标）。LFE 与其他 5 声道一样参与完整反射计算。房间常数校准保留 `sourceGainDb = 20log10(2/√R)`，不再叠加用户 trim；**2026-11-14 起 tap 用相对听者位置直达声的门限 `lateFloorDb`（默认 -60 dB）过滤，延迟上限改为 `RT60_mid · (-lateFloorDb)/60`，不再使用房间盒对角线**。EAXReverb 仅保留为可选 fallback；低频模态仍由 A5 处理。
+- 晚期尾音当前由 geometric `LateReflectionBus` 生成：order-2/3/4 几何路径、动态 wet 点（物理扬声器 + 1/2/3/4 阶 ghost，上限 24）、每 tap delay/gain/damping；最强路径作为 premium 使用独立 `ReflectionSource` 和 4096-tap FIR，其余进入 bus 并按真实扬声器布局做 VBAP（方向 listener → 最后反射点，能量归一化权重，ghost 点保证凸包完整，LFE 不作为普通输出目标）。LFE 与其他 5 声道一样参与完整反射计算。房间常数校准保留 `sourceGainDb = 20log10(2/√R)`，不再叠加用户 trim；**2026-12-04 起删除相对直达声的 dB 门限 `lateFloorDb`，并取消 RT60_mid 推导延迟上限：late tap 不再按电平过滤，延迟上限只取 `historySafe`（约 5.419 s），仍受各求解器 path/tap cap 约束**。EAXReverb 仅保留为可选 fallback；低频模态仍由 A5 处理。
 - 低音炮声学（2026-11-09）：内置/未测量低音炮按 enclosure 生成解析响应（sealed 二阶 30 Hz / ported 四阶 20 Hz Butterworth 高通；measured profile 跳过解析模型，避免重复计算），手动 Low/High（10–1000 Hz）用二阶 Butterworth 高通/低通实际带限；低音炮 FIR/源增益参考 `sqrt(low*high)`。多低音炮路由/模态仍归 A5。
 - 声学计算是客户端本地行为，不改变接收器的媒体/播放权威，也不影响 A/V 时钟。
 
@@ -123,7 +123,7 @@ AV Receiver（权威媒体单元）
 | P1-4 | AV Receiver（解码、媒体、播放状态、视频/音频分发） | ✅ M1/M2/M3 已验收（M4 物理路由见 P1-5） |
 | P1-5 | Speaker + Seat（只接收 AV 的音频） | ✅ Speaker 四种箱体/角色限制、接收器↔扬声器线材链接、M4 物理 5.1 路由/每扬声器电平已完成并验收；Seat 可乘坐但不参与音频 |
 | P1-6 | 每接收器独立媒体、LAN 同步 | 🟡 每接收器独立播放已验收；LAN 播放状态同步未做 |
-| P1-7 | 房间声学/音频计算（直达声、一阶反射、Spinorama 指向性、晚期混响） | ⬜ 规划（P1-5 已完成；见 [AUDIO-ACOUSTICS.md](design/AUDIO-ACOUSTICS.md)） |
+| P1-7 | 房间声学/音频计算（直达声、一阶反射、Spinorama 指向性、晚期混响） | ⬜ 规划（P1-5 已完成；见 [AUDIO-ACOUSTICS.md](design/reference/AUDIO-ACOUSTICS.md)） |
 | P1-8 | 可变声道布局（mono/stereo/2.1/3.1/5.1/7.1/5.1.2/5.1.4/7.1.2/7.1.4）+ 天空/吸顶音响 | ⬜ 规划（见 [CHANNEL-LAYOUTS.md](design/CHANNEL-LAYOUTS.md)） |
 | P2 | 任意投影面、真实光照、HRTF、自动校准 | ⬜ |
 

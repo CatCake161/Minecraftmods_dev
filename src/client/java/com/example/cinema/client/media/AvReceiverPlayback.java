@@ -32,8 +32,11 @@ import com.example.cinema.client.media.audio.debug.SourceDebugPoint;
 import com.example.cinema.client.media.audio.acoustics.scene.AcousticScene;
 import com.example.cinema.client.media.audio.acoustics.scene.RoomAcousticSnapshot;
 import com.example.cinema.client.media.audio.dsp.CudaRayTracer;
+import com.example.cinema.client.media.audio.dsp.CudaSpecularSolver;
+import com.example.cinema.client.media.audio.dsp.HighFrequencyBands;
 import com.example.cinema.client.media.audio.dsp.MinimumPhaseFir;
 import com.example.cinema.client.media.audio.dsp.RtLateFieldBins;
+import com.example.cinema.client.media.audio.ir.IrAcousticSnapshot;
 import com.example.cinema.client.media.audio.playback.CinemaAudioEngine;
 import com.example.cinema.client.media.audio.playback.ReflectionSource;
 import com.example.cinema.client.media.audio.reflection.LateReflectionAudibility;
@@ -44,6 +47,14 @@ import com.example.cinema.client.media.audio.reflection.ScatterAccumulator;
 import com.example.cinema.client.media.audio.reflection.ScatterRayBudget;
 import com.example.cinema.client.media.audio.reflection.Vbap;
 import com.example.cinema.client.media.audio.reflection.WetLayout;
+import com.example.cinema.client.media.audio.rir.CudaSpecularPath;
+import com.example.cinema.client.media.audio.rir.LateRirSnapshotDump;
+import com.example.cinema.client.media.audio.rir.RtSolverDump;
+import com.example.cinema.client.media.audio.rir.LateTailProfile;
+import com.example.cinema.client.media.audio.rir.LegacyTapBaker;
+import com.example.cinema.client.media.audio.rir.LowRirDebugStore;
+import com.example.cinema.client.media.audio.rir.LowRirSet;
+import com.example.cinema.client.media.audio.rir.SpatialRir;
 import com.example.cinema.client.media.audio.speaker.SpeakerDataAssignments;
 import com.example.cinema.client.media.audio.speaker.SpeakerDataProfile;
 import com.example.cinema.client.media.audio.speaker.SpeakerDataRegistry;
@@ -97,11 +108,13 @@ public final class AvReceiverPlayback {
 	private static final double MAX_PREMIUM_DELAY_SECONDS = 0.150;
 	private static final int MAX_FAST_REFLECTION_PATHS = 320;
 	/**
-	 * The exact mirror phase solves order 2 only: order >= 3 belongs to the
-	 * CUDA ray tracer. Running the exact order-3/4 enumeration as well cost
-	 * ~1 s of extra latency per rebuild and duplicated the RT tail.
+	 * The exact mirror phase solves order 2 only: every order >= 3 belongs to
+	 * the CUDA ray tracer. The RT tail is diffuse-only, so the order-3
+	 * specular low-frequency content is deliberately no longer provided by the
+	 * exact solver; in exchange the rebuild no longer runs the exact order-3/4
+	 * enumeration (~1 s of extra latency) nor duplicates the RT tail.
 	 */
-	private static final int LATE_PATH_FAST_ORDER = 3;
+	private static final int LATE_PATH_FAST_ORDER = 2;
 	private static final double LATE_PATH_STABLE_MS_PER_SPEED = 1_200.0;
 	private static final int FIRST_ORDER_RAYS_PER_PATH = 2;
 	private static final int MAX_FIRST_ORDER_RAY_PATHS_PER_CHANNEL = 3;
@@ -112,24 +125,25 @@ public final class AvReceiverPlayback {
 	/** Minimum interval between diffuse-bed republishes. */
 	private static final long SCATTER_REFRESH_MILLIS = 750L;
 	/**
-	 * Lowest order that feeds the late bus; orders 1-2 stay image-based. The
-	 * RT switch, ray count and bounce cap live in the config.
+	 * Lowest order the kernel emits NEE for. All RT taps then go through the
+	 * same delay/direction aggregation and the same RIR.
 	 */
-	private static final int RT_MIN_ORDER = 3;
+	private static final int RT_MIN_ORDER = 1;
+	/** RT diffuse is enabled through the same path as the late field. */
+	private static final boolean RT_EARLY_DIFFUSE_ENABLED =
+		Boolean.parseBoolean(System.getProperty(
+			"cinema.audio.rtEarlyDiffuse", "true"));
 	/** No late-bus taps published yet (empty or freshly reset build). */
 	private static final int PUBLISHED_ORDER_NONE = 0;
 	/** Exact order-2 mirror taps are on the bus; order >= 3 waits for RT. */
 	private static final int PUBLISHED_ORDER_MIRROR = 2;
 	/** The CUDA ray-traced order >= 3 tail is on the bus. */
 	private static final int PUBLISHED_ORDER_RT = 3;
-	/** Global trim for A/B calibration of the ray-traced tail. */
-	private static final float RT_GAIN = 1.0f;
 	private static final float RT_MAX_DISTANCE_METERS = 80.0f;
 	private static final int RT_GRID_MARGIN = 8;
-	private static final double RT_DEDUP_DELAY_SECONDS = 0.010;
-	private static final double RT_DEDUP_ANGLE = Math.cos(Math.toRadians(15.0));
 	private static final double RT_DAMPING_HZ = 6_000.0;
-	private static final int RT_TAP_CANDIDATES = 1_024;
+	/** Strongest RT taps kept for the unified RIR; density over bus slots. */
+	private static final int RT_TAP_CANDIDATES = 8_192;
 	/**
 	 * Phase step between accumulated RT passes. A golden-ratio step keeps the
 	 * per-pass ray sets maximally decorrelated, which is what makes the
@@ -197,11 +211,33 @@ public final class AvReceiverPlayback {
 	private LatePathRequest latePathRequest;
 	private List<LateReflectionBus.Tap> latePathTaps = List.of();
 	private List<LateReflectionBus.Tap> currentLateTaps = List.of();
+	/** Per-input, per-band EDR tail profile from the last RT pass, or null. */
+	private LateTailProfile rtTailProfile;
 	private WetLayout.Layout lastWetLayout;
+	/**
+	 * Read-only copies of the layout/taps last published to the engine, kept
+	 * for the offline impulse-response measurement. They are plain references:
+	 * the arrays/lists are rebuilt, never mutated, by this class.
+	 */
+	private int[] engineSourceChannels = new int[0];
+	private float[][] enginePositions = new float[0][];
+	private float[] engineGains = new float[0];
+	private MinimumPhaseFir[] engineFilters = new MinimumPhaseFir[0];
+	private float[] engineOcclusionGains = new float[0];
+	private float[] engineLateSendGains = new float[0];
+	private float[] engineDelays = new float[0];
+	private List<LateReflectionBus.Tap> engineLateTaps = List.of();
+	private double engineLateMaxDelaySeconds =
+		CinemaAudioEngine.lateBusMaxDelaySeconds();
+	private float engineLateMinGain;
+	private LateReflectionSettings engineLateSettings = LateReflectionSettings.OFF;
+	private float lastVolume = 1.0f;
+	private boolean lastMuted;
 	private CudaRayTracer rtTracer;
 	private AcousticVoxelGrid rtGrid;
 	private long rtGridRoomVersion = Long.MIN_VALUE;
 	private boolean rtGridFailed;
+	private final CudaSpecularPath cudaSpecularPath = new CudaSpecularPath();
 	/** In-flight order >= 3 accumulation; one GPU pass per tick. */
 	private RtBuild rtBuild;
 	/** Reusable bin grid for the next accumulation (~4 MB, allocated lazily). */
@@ -223,10 +259,13 @@ public final class AvReceiverPlayback {
 	private final WetLayout.Builder wetLayoutBuilder = new WetLayout.Builder();
 	private List<ScatterContribution> firstOrderScatter = List.of();
 	private List<ScatterContribution> order2Scatter = List.of();
-	private int scatterTapsBelowFloor;
 	private int scatterTapsAboveDelay;
 	private double scatterEnergy;
 	private List<ReflectionSource> premiumOrder2Sources = List.of();
+	private List<ReflectionSource> specularReflections = List.of();
+	private List<LateReflectionBus.Tap> earlySpecularTaps = List.of();
+	private List<LateReflectionBus.Tap> gpuSpecularLateTaps = List.of();
+	private long lastEarlyMatrixRefreshMillis;
 	private List<ReflectionSource> currentReflectionSources = List.of();
 	private final Map<String, MinimumPhaseFir> premiumReflectionFilters = new HashMap<>();
 	private Vec3 lastLatePathListener;
@@ -258,12 +297,9 @@ public final class AvReceiverPlayback {
 	/** Direct propagation delay per physical speaker key, in seconds. */
 	private final Map<String, Double> directDelayBySource = new HashMap<>();
 	private double directReferencePower;
-	private double lateBusFloorPower = Double.POSITIVE_INFINITY;
 	private double lateBusMaxDelaySeconds =
 		CinemaAudioEngine.maxReflectionDelaySeconds();
 	private double lateBusRt60Seconds;
-	private double lastLateFloorDb = Double.NaN;
-	private int lateTapsBelowFloor;
 	private int lateTapsAboveDelay;
 
 	private record LatePathRequest(SpeakerBlockEntity speaker, int channel,
@@ -337,15 +373,218 @@ public final class AvReceiverPlayback {
 		return engine == null ? 0 : engine.reflectionSourceCount();
 	}
 
+	/** RIR direct-path diagnostics, or {@code null} when the engine is not running. */
+	public CinemaAudioEngine.RirDiagnostics rirDiagnostics() {
+		CinemaAudioEngine engine = audio;
+		return engine == null ? null : engine.rirDiagnostics();
+	}
+
+	/** Clears the direct RIR convolution history; used by {@code /cinema_rir reset}. */
+	public void resetRirDirect() {
+		CinemaAudioEngine engine = audio;
+		if (engine != null) {
+			engine.resetRirDirect();
+		}
+	}
+
+	/** Debug summary of the late-RIR worker, or {@code null} without an engine. */
+	public String lateRirStatus() {
+		CinemaAudioEngine engine = audio;
+		return engine == null ? null : engine.lateRirStatus();
+	}
+
+	/**
+	 * World-space acoustic centers in the engine's direct-source order.
+	 * The ARD low solver must use the same order as the playback low path.
+	 */
+	public java.util.List<net.minecraft.world.phys.Vec3> directSourcePositions() {
+		java.util.List<net.minecraft.world.phys.Vec3> result =
+			new java.util.ArrayList<>();
+		float[][] positions = physicalSpeakerWorldPositions;
+		if (positions == null) {
+			return result;
+		}
+		for (float[] position : positions) {
+			if (position != null && position.length >= 3) {
+				result.add(new net.minecraft.world.phys.Vec3(position[0],
+					position[1], position[2]));
+			}
+		}
+		return result;
+	}
+
+	/** Installs per-source low RIRs for the R3 low path. */
+	public void setLowRirSet(LowRirSet set) {
+		CinemaAudioEngine engine = audio;
+		if (engine != null) {
+			engine.setLowRirSet(set);
+		}
+	}
+
+	public String lowFrequencyStatus() {
+		CinemaAudioEngine engine = audio;
+		return engine == null ? null : engine.lowFrequencyStatus();
+	}
+
+	/** Dumps the current unified late tap list for offline rebuilding. */
+	/** Dumps the current unified late tap list for offline rebuilding. */
+	public String dumpLateRir() {
+		CinemaAudioEngine engine = audio;
+		if (engine == null) {
+			return null;
+		}
+		String path = engine.dumpLateRir("cinema_ir");
+		if (path == null) {
+			return null;
+		}
+		IrAcousticSnapshot snapshot = irSnapshot();
+		if (snapshot != null) {
+			dumpIrSnapshot(snapshot, java.nio.file.Path.of(path));
+		}
+		return path;
+	}
+
+	/**
+	 * Writes the exact acoustic snapshot used by one offline IR export, plus
+	 * the RT solver input. Keeping this next to the exported WAV makes the
+	 * offline probe reproduce the same engine state instead of a snapshot taken
+	 * several seconds earlier.
+	 */
+	public void dumpIrSnapshot(IrAcousticSnapshot snapshot,
+							   java.nio.file.Path directory) {
+		if (snapshot == null || directory == null) {
+			return;
+		}
+		try {
+			LateRirSnapshotDump.write(snapshot, directory);
+		} catch (java.io.IOException e) {
+			CinemaLog.warn(CinemaLog.AUDIO,
+				"cinema_ir: snapshot dump failed: {}", e.toString());
+		}
+		dumpRtInput(directory);
+	}
+
+	private void dumpRtInput(java.nio.file.Path directory) {
+		Vec3 rtListener = tapListener != null ? tapListener
+			: lastLatePathListener;
+		if (rtGrid == null || rtListener == null) {
+			return;
+		}
+		try {
+			CinemaClientConfig config = CinemaClientConfig.get();
+			RtSolverDump.write(directory, rtGrid, rtListener,
+				physicalSpeakerWorldPositions, physicalSpeakerChannels,
+				physicalSpeakerGains, config.rayTraceRays(),
+				config.rayTraceBounces(), config.rayTraceAccumulation(),
+				RT_MIN_ORDER, RT_MAX_DISTANCE_METERS,
+				(float) AcousticScale.blocksToMeters(1.0),
+				HighFrequencyBands.airAttenuationNepersPerMeter(
+					config.airTemperatureC(), config.airHumidityPercent(),
+					AirAbsorption.REFERENCE_PRESSURE_KPA));
+		} catch (java.io.IOException e) {
+			CinemaLog.warn(CinemaLog.AUDIO,
+				"cinema_ir: RT input dump failed: {}", e.toString());
+		}
+	}
+
+
+	public void setR3LowGainDb(float db) {
+		CinemaAudioEngine engine = audio;
+		if (engine != null) {
+			engine.setR3LowGainDb(db);
+		}
+	}
+
+	public void setLowCalibrationGain(float gain) {
+		CinemaAudioEngine engine = audio;
+		if (engine != null) {
+			engine.setLowCalibrationGain(gain);
+		}
+	}
+
 	/** Current output-limiter gain reduction in dB, or {@code 0} when idle. */
 	public float limiterReductionDb() {
 		CinemaAudioEngine engine = audio;
 		return engine == null ? 0.0f : engine.limiterReductionDb();
 	}
 
+	/** Receiver volume plus the value the mixer is actually using. */
+	public String volumeStatus() {
+		CinemaAudioEngine engine = audio;
+		String engineText = engine == null ? "no engine"
+			: String.format(java.util.Locale.ROOT,
+				"engine master %.4f%s, limiter -%.1f dB",
+				engine.masterGainLinear(),
+				engine.masterMuted() ? " muted" : "",
+				engine.limiterReductionDb());
+		return String.format(java.util.Locale.ROOT,
+			"%.1f dBFS (linear %.4f, muted=%s), %s",
+			AvReceiverBlockEntity.linearToDb(lastVolume), lastVolume,
+			lastMuted, engineText);
+	}
+
 	/** Remaining seek cooldown in milliseconds, or {@code 0} when seek is available. */
 	public long seekCooldownRemainingMillis() {
 		return Math.max(0L, seekCooldownUntilMillis - System.currentTimeMillis());
+	}
+
+	/**
+	 * Applies receiver volume/mute to the local player and remembers the value
+	 * for the offline IR snapshot (null player during a restart is fine).
+	 */
+	private void applyVolume(AvReceiverBlockEntity receiver) {
+		float volume = receiver.volume();
+		boolean muted = receiver.isMuted();
+		if (Math.abs(volume - lastVolume) > 1.0e-4f || muted != lastMuted) {
+			CinemaLog.info(CinemaLog.RECEIVER,
+				"{}: volume {} dBFS (linear {}, muted={}) -> engine",
+				receiverPos.toShortString(), receiver.volumeDb(), volume, muted);
+		}
+		lastVolume = volume;
+		lastMuted = muted;
+		if (player != null) {
+			player.setVolume(lastVolume, lastMuted);
+		}
+	}
+
+	/**
+	 * Read-only acoustic state for {@code /cinema_ir}: the exact direct layout
+	 * and taps last pushed into the engine, plus volume, limiter and wet-gain
+	 * settings. Returns {@code null} before the receiver owns an audio engine.
+	 * Must be called on the client thread.
+	 */
+	public IrAcousticSnapshot irSnapshot() {
+		CinemaAudioEngine engine = audio;
+		if (engine == null) {
+			return null;
+		}
+		WetLayout.Layout wet = lastWetLayout;
+		int wetCount = wet == null ? 0 : wet.pointCount();
+		float[][] wetPositions = wet == null ? new float[0][] : wet.positions();
+		int[] wetLfe = wet == null ? new int[0] : wet.lfeIndices();
+		CinemaClientConfig config = CinemaClientConfig.get();
+		SpatialRir directRir = CinemaAudioEngine.rirEngineEnabled()
+			? engine.exportDirectRir() : null;
+		LegacyTapBaker.BakedMatrix lateMatrix =
+			CinemaAudioEngine.lateRirEnabled() ? engine.exportLateMatrix()
+				: null;
+		SpatialRir lowRir = CinemaAudioEngine.r3LowEnabled()
+			? engine.exportLowRir() : null;
+		return new IrAcousticSnapshot(engineSourceChannels, enginePositions,
+			engineGains, engineFilters, engineOcclusionGains,
+			engineLateSendGains, engineDelays, currentReflectionSources,
+			wetCount, wetPositions, wetLfe, engineLateTaps,
+			engineLateMaxDelaySeconds, engineLateMinGain,
+			engineLateSettings.wetGainDb(),
+			engineLateSettings.lateMatrixGainDb(),
+			engineLateSettings.enabled(),
+			config.limiterEnabled(), (float) config.limiterCeilingDb(),
+			config.limiterReleaseSeconds(), lastVolume, lastMuted,
+			directRir, lateMatrix, lowRir,
+			lowRir == null ? 0 : engine.exportLowGlobalShift(),
+			lowRir == null ? 1.0f
+				: engine.r3LowGainLinear() * engine.lowCalibrationGainLinear(),
+			CinemaAudioEngine.R3_CROSSOVER_HZ, lowRir != null);
 	}
 
 	/**
@@ -409,7 +648,7 @@ public final class AvReceiverPlayback {
 				pendingSeekSeconds = Double.NaN;
 				restartAt(level, receiver, target);
 				if (player != null) {
-					player.setVolume(receiver.volume(), receiver.isMuted());
+					applyVolume(receiver);
 				}
 				return true;
 			}
@@ -426,7 +665,7 @@ public final class AvReceiverPlayback {
 				// grace period expires.
 				restartAt(level, receiver, expected);
 				if (player != null) {
-					player.setVolume(receiver.volume(), receiver.isMuted());
+					applyVolume(receiver);
 				}
 				return true;
 			}
@@ -434,7 +673,7 @@ public final class AvReceiverPlayback {
 				// The seek worker is still draining the old decoders/audio, or
 				// the newly started decoder has not reached the target clock
 				// yet. Do not run drift correction against an intermediate clock.
-				player.setVolume(receiver.volume(), receiver.isMuted());
+				applyVolume(receiver);
 				return true;
 			}
 			boolean starting = player.presentedFrames() == 0
@@ -461,7 +700,7 @@ public final class AvReceiverPlayback {
 				}
 			}
 		}
-		player.setVolume(receiver.volume(), receiver.isMuted());
+		applyVolume(receiver);
 		return true;
 	}
 
@@ -481,6 +720,7 @@ public final class AvReceiverPlayback {
 			rtTracer.close();
 			rtTracer = null;
 		}
+		cudaSpecularPath.close();
 		rtGrid = null;
 		rtGridRoomVersion = Long.MIN_VALUE;
 		rtBuild = null;
@@ -523,6 +763,8 @@ public final class AvReceiverPlayback {
 		currentReflectionSources = List.of();
 		premiumReflectionFilters.clear();
 		currentLateTaps = List.of();
+		rtTailProfile = null;
+		gpuSpecularLateTaps = List.of();
 		scatterTaps = List.of();
 		diffuseRayTaps = List.of();
 		order2RayTaps = List.of();
@@ -530,7 +772,6 @@ public final class AvReceiverPlayback {
 		order2Scatter = List.of();
 		scatterRayBudget.clear();
 		wetLayoutBuilder.clear();
-		scatterTapsBelowFloor = 0;
 		scatterTapsAboveDelay = 0;
 		scatterEnergy = 0.0;
 		lastLatePathListener = null;
@@ -634,7 +875,7 @@ public final class AvReceiverPlayback {
 				receiverPos.toShortString(), mediaKey, e.getMessage());
 			return false;
 		}
-		player.setVolume(receiver.volume(), receiver.isMuted());
+		applyVolume(receiver);
 		player.setPaused(receiver.state() == AvReceiverBlockEntity.State.PAUSED);
 		openedAtMillis = System.currentTimeMillis();
 		clockAligned = false;
@@ -647,6 +888,10 @@ public final class AvReceiverPlayback {
 		if (audio == null) {
 			audio = new CinemaAudioEngine();
 			audio.start();
+			LowRirSet low = LowRirDebugStore.getSet();
+			if (low != null) {
+				audio.setLowRirSet(low);
+			}
 		}
 		return audio;
 	}
@@ -773,9 +1018,6 @@ public final class AvReceiverPlayback {
 		directDelayBySource.putAll(delaysBySource);
 		directReferencePower = LateReflectionAudibility.directPower(
 			directAmplitudes);
-		lateBusFloorPower = quantizePowerDb(
-			LateReflectionAudibility.floorPower(
-				directReferencePower, config.lateFloorDb()), 0.25);
 
 		float[][] speakerPositions = new float[selected.size()][];
 		int[] speakerChannels = new int[selected.size()];
@@ -818,6 +1060,13 @@ public final class AvReceiverPlayback {
 		physicalSpeakerForwards = speakerForwards;
 		physicalSpeakerSubwoofers = speakerBands;
 		physicalSpeakerGains = speakerTrims;
+		engineSourceChannels = sourceChannels;
+		enginePositions = positions;
+		engineGains = gains;
+		engineFilters = filters;
+		engineOcclusionGains = occlusionGains;
+		engineLateSendGains = lateSendGains;
+		engineDelays = directDelays;
 		engine.setChannelLayout(sourceChannels, positions, gains, filters,
 			occlusionGains, lateSendGains, directDelays);
 		updateLateReflection(selected, config);
@@ -965,6 +1214,7 @@ public final class AvReceiverPlayback {
 			LateReflectionTarget.compute(room, sources);
 		LateReflectionSettings settings = new LateReflectionSettings(
 			config.lateReverb(), target.sourceGainDb());
+		engineLateSettings = settings;
 		engine.setLateReflection(settings);
 		if (now - lastLateReflectionLogMillis >= 5_000L) {
 			lastLateReflectionLogMillis = now;
@@ -1030,14 +1280,12 @@ public final class AvReceiverPlayback {
 		long roomVersion = room == null ? 0L : room.reflectionKey();
 		ReflectionDelayLimit reflectionLimit = delayLimit(room);
 		lateBusRt60Seconds = room == null ? 0.0 : room.rt60MidMeters();
-		lateBusMaxDelaySeconds = LateReflectionAudibility.maxDelaySeconds(
-			lateBusRt60Seconds, config.lateFloorDb(),
-			CinemaAudioEngine.maxReflectionDelaySeconds());
+		lateBusMaxDelaySeconds =
+			CinemaAudioEngine.maxReflectionDelaySeconds();
 		lateBusMaxDelaySeconds = Math.round(lateBusMaxDelaySeconds * 1_000.0)
 			/ 1_000.0;
 		ReflectionDelayLimit lateDelayLimit =
 			ReflectionDelayLimit.constant(lateBusMaxDelaySeconds);
-		boolean floorChanged = config.lateFloorDb() != lastLateFloorDb;
 		boolean moved = lastReflectionListener == null
 			|| listener.distanceToSqr(lastReflectionListener)
 				> thresholdSqrBlocks(config.reflectionMoveThresholdMeters());
@@ -1055,7 +1303,6 @@ public final class AvReceiverPlayback {
 		boolean force = roomVersion != lastReflectionRoomVersion
 			|| speakerSettingsChanged || lateReflectionToggled
 			|| scatteringToggled || materialEqToggled || rayTracingToggled
-			|| floorChanged
 			|| debugToggled;
 		long interval = config.reflectionUpdateMillis();
 		if (moved) {
@@ -1066,8 +1313,6 @@ public final class AvReceiverPlayback {
 		if (now - lastReflectionUpdateMillis < interval && !force) {
 			return;
 		}
-		lastLateFloorDb = config.lateFloorDb();
-		lateTapsBelowFloor = 0;
 		lateTapsAboveDelay = 0;
 		if (lateReflectionToggled) {
 			// Rebuild immediately instead of waiting for the 5 Hz timer; this
@@ -1089,11 +1334,10 @@ public final class AvReceiverPlayback {
 			lastLatePathListener = null;
 			latePathRequestRoomVersion = Long.MIN_VALUE;
 		}
-		if (speakerSettingsChanged || floorChanged) {
-			// Speaker level/profile gain and the listener-relative floor are
-			// baked into the premium sources and late-bus taps. Invalidate the
-			// steady-state order-2 build so the next update republishes it
-			// with the new gain, floor and delay cap.
+		if (speakerSettingsChanged) {
+			// Speaker level/profile gain is baked into the premium sources and
+			// late-bus taps. Invalidate the steady-state order-2 build so the
+			// next update republishes it with the new gain and delay cap.
 			resetLatePathBuild();
 			premiumOrder2Sources = List.of();
 			latePathRequestRoomVersion = Long.MIN_VALUE;
@@ -1113,13 +1357,38 @@ public final class AvReceiverPlayback {
 		double temperatureC = config.airTemperatureC();
 		double humidityPercent = config.airHumidityPercent();
 		double pressureKpa = AirAbsorption.REFERENCE_PRESSURE_KPA;
+		List<LateReflectionBus.Tap> gpuSpecular = List.of();
+		if (rtGrid != null && CudaSpecularPath.available()) {
+			List<CudaSpecularSolver.Speaker> gpuSpeakers =
+				new ArrayList<>(physicalSpeakerWorldPositions.length);
+			for (int i = 0; i < physicalSpeakerWorldPositions.length; i++) {
+				float[] position = physicalSpeakerWorldPositions[i];
+				int channel = physicalSpeakerChannels != null
+					&& i < physicalSpeakerChannels.length
+					? physicalSpeakerChannels[i] : i;
+				if (position == null || channel < 0) {
+					continue;
+				}
+				gpuSpeakers.add(new CudaSpecularSolver.Speaker(position[0],
+					position[1], position[2], channel,
+					i < physicalSpeakerGains.length
+						? physicalSpeakerGains[i] : 1.0f));
+			}
+			gpuSpecular = cudaSpecularPath.solve(rtGrid, seeds, listener,
+				gpuSpeakers, roomVersion,
+				(float) Math.min(0.30, lateDelayLimit.maxDelaySeconds(3)),
+				1.0e-5f, temperatureC, humidityPercent, pressureKpa);
+		}
+		boolean gpuSpecularActive = !gpuSpecular.isEmpty();
+		gpuSpecularLateTaps = gpuSpecularActive
+			? gpuSpecular.stream().filter(tap -> tap.order() >= 2).toList()
+			: List.of();
 		// S1a: first-order scattering only, and only while the late bus exists.
 		// With lateReverb off the diffuse send has no renderer, so bypass the
 		// split entirely and keep the pre-S1 specular coefficients. The
 		// scatteringEnabled switch is a separate A/B control.
 		boolean scatteringEnabled = config.lateReverb()
 			&& config.scatteringEnabled();
-		scatterTapsBelowFloor = 0;
 		scatterTapsAboveDelay = 0;
 		scatterEnergy = 0.0;
 		ReflectionProbe probe = ReflectionProbe.of(level);
@@ -1147,14 +1416,16 @@ public final class AvReceiverPlayback {
 			Vec3 center = speaker.acousticFrontPosition();
 			List<MirrorPlane> planes = MirrorPlaneDiscovery.INSTANCE.discover(
 				level, center, roomVersion, seeds);
-			if (config.lateReverb()) {
+			if (config.lateReverb() && !gpuSpecularActive) {
 				latePathRequests[sourceIndex] = new LatePathRequest(speaker,
 					channel, planes, center);
 			}
-			taps.addAll(ImageSourceSolver.solve(planes, channel, sourceKey,
-				pointOf(center), pointOf(listener), probe, previousKeys,
-				reflectionLimit.maxDelaySeconds(1), scatteringEnabled));
-			if (immediateOrder2) {
+			if (!gpuSpecularActive) {
+				taps.addAll(ImageSourceSolver.solve(planes, channel, sourceKey,
+					pointOf(center), pointOf(listener), probe, previousKeys,
+					reflectionLimit.maxDelaySeconds(1), scatteringEnabled));
+			}
+			if (immediateOrder2 && !gpuSpecularActive) {
 				ImageSourcePathSolver.SolveStats pathStats =
 					ImageSourcePathSolver.solveWithStats(planes, channel, sourceKey,
 						pointOf(center), pointOf(listener), probe, 2,
@@ -1186,15 +1457,17 @@ public final class AvReceiverPlayback {
 		}
 		rebuildScatterTaps(config.lateMaterialEq());
 		List<LateReflectionBus.Tap> order2BusTaps = List.of();
-		if (immediateOrder2) {
+		if (immediateOrder2 && !gpuSpecularActive) {
 			List<LatePathCandidate> premium2 = selectPremium(order2Candidates, 2,
 				MAX_PREMIUM_ORDER2_REFLECTIONS, lateBusMaxDelaySeconds);
-			Set<String> premium2Keys = pathKeys(premium2);
 			premiumOrder2Sources = buildPremiumSources(premium2, listener, forward,
 				config, temperatureC, humidityPercent, pressureKpa);
 			order2BusTaps = busTaps(order2Candidates,
-				premium2Keys, config, temperatureC, humidityPercent, pressureKpa,
+				Set.of(), config, temperatureC, humidityPercent, pressureKpa,
 				listener, forward, lateDelayLimit);
+		}
+		if (gpuSpecularActive) {
+			premiumOrder2Sources = List.of();
 		}
 		updateLatePathBus(listener, config, order2BusTaps, roomVersion,
 			lateDelayLimit);
@@ -1202,6 +1475,8 @@ public final class AvReceiverPlayback {
 		List<ReflectionTap> limited = selectFirstOrderTaps(taps, previousKeys);
 		Set<String> currentKeys = new HashSet<>();
 		List<ReflectionSource> sources = new ArrayList<>(limited.size());
+		List<LateReflectionBus.Tap> earlyTaps =
+			new ArrayList<>(limited.size());
 		for (ReflectionTap tap : limited) {
 			SpeakerRoute route = routesByKey.get(tap.sourceKey());
 			if (route == null || tap.gain() <= 0.0) {
@@ -1239,11 +1514,40 @@ public final class AvReceiverPlayback {
 			}
 			double gain = tap.gain() * speakerGain(speaker)
 				* overallGain(firProfile);
+			double delay = tap.delaySeconds() + directDelaySeconds(speaker);
 			sources.add(new ReflectionSource(key, channel, position[0],
-				position[1], position[2], (float) gain,
-				tap.delaySeconds() + directDelaySeconds(speaker), filter));
+				position[1], position[2], (float) gain, delay, filter));
+			double length = imageRelative.length();
+			float[] direction = length > 1.0e-9
+				? new float[]{(float) (imageRelative.x / length),
+					(float) (imageRelative.y / length),
+					(float) (imageRelative.z / length)}
+				: new float[]{0.0f, 0.0f, -1.0f};
+			double pathMeters = AcousticScale.blocksToMeters(tap.pathLength());
+			double damping = Math.max(2_000.0,
+				12_000.0 - 150.0 * pathMeters);
+			MaterialReflectionFilter materialFilter = config.lateMaterialEq()
+				? MaterialReflectionFilter.of(tap.specularMaterial(),
+					CinemaAudioEngine.SAMPLE_RATE)
+				: MaterialReflectionFilter.FLAT;
+			earlyTaps.add(new LateReflectionBus.Tap(channel, delay, gain,
+				damping, direction, null, null, "early:" + tap.key(),
+				materialFilter, 1, null));
 		}
 		reflectionFilters.keySet().retainAll(currentKeys);
+		earlySpecularTaps = gpuSpecularActive
+			? gpuSpecular.stream().filter(tap -> tap.order() == 1).toList()
+			: List.copyOf(earlyTaps);
+		// The unified RIR consumes the exact specular taps directly; the
+		// per-source ReflectionSource list remains only as a pre-bake fallback.
+		// A 1.5 s matrix is expensive, so publish early-tap changes at the same
+		// coarse cadence as the late field instead of every reflection update.
+		currentLateTaps = withScatter(currentLateTaps);
+		long matrixNow = System.currentTimeMillis();
+		if (matrixNow - lastEarlyMatrixRefreshMillis >= 750L) {
+			lastEarlyMatrixRefreshMillis = matrixNow;
+			engineTaps(currentLateTaps);
+		}
 		List<ReflectionSource> allSources = new ArrayList<>(
 			sources.size() + premiumOrder2Sources.size());
 		// The user-chosen budget priority is direct > premium > first-order
@@ -1251,8 +1555,8 @@ public final class AvReceiverPlayback {
 		// thread allocate premium slots first when the reflection pool shrinks.
 		allSources.addAll(premiumOrder2Sources);
 		allSources.addAll(sources);
-		currentReflectionSources = List.copyOf(allSources);
-		engine.setReflections(allSources);
+		specularReflections = List.copyOf(allSources);
+		publishReflections();
 		double updateMs = (System.nanoTime() - updateStart) / 1.0e6;
 		boolean slowUpdate = updateMs >= 8.0;
 		if ((allSources.size() != lastReflectionLogCount || slowUpdate)
@@ -1260,28 +1564,29 @@ public final class AvReceiverPlayback {
 			lastReflectionLogCount = allSources.size();
 			lastReflectionLogMillis = now;
 			CinemaLog.info(CinemaLog.RECEIVER, "{}: {} reflection taps (first={}, "
-					+ "premium(order=2)={}, candidates={}, "
+					+ "premium(order=2)={}, candidates={}, gpuSpecular={}, "
 					+ "surfaces={}, room={}, size={}, lateMaxDelayMs={}, rt60={} s, "
-					+ "direct={} dB, floor={} dB, busDroppedFloor={}, "
+					+ "direct={} dB, "
 					+ "busDroppedDelay={}, dropped(order=2)={}, scatterTaps={}, "
-					+ "scatterE={}, scatterDropFloor={}, scatterDropDelay={}, "
+					+ "scatterE={}, scatterDropDelay={}, "
 					+ "updateMs={})",
 				receiverPos.toShortString(), allSources.size(), sources.size(),
 				premiumOrder2Sources.size(),
-				taps.size(), seeds.size(),
+				taps.size(), gpuSpecular.size(), seeds.size(),
 				snapshot == null ? "none" : Long.toString(snapshotVersion),
-				room == null ? "none" : room.sizeLabel(),
+				room == null ? "none"
+					: room.sizeLabel() + " (acoustic "
+						+ room.acousticSizeLabel() + ")",
 				String.format(java.util.Locale.ROOT, "%.1f",
 					lateBusMaxDelaySeconds * 1_000.0),
 				String.format(java.util.Locale.ROOT, "%.3f", lateBusRt60Seconds),
 				String.format(java.util.Locale.ROOT, "%.1f",
 					LateReflectionAudibility.amplitudeDb(
 						Math.sqrt(directReferencePower))),
-				String.format(java.util.Locale.ROOT, "%+.0f", config.lateFloorDb()),
-				lateTapsBelowFloor, lateTapsAboveDelay, order2DelayRejected,
+				lateTapsAboveDelay, order2DelayRejected,
 				scatterTaps.size(),
 				String.format(java.util.Locale.ROOT, "%.4f", scatterEnergy),
-				scatterTapsBelowFloor, scatterTapsAboveDelay,
+				scatterTapsAboveDelay,
 				updateMs);
 		}
 	}
@@ -1333,6 +1638,9 @@ public final class AvReceiverPlayback {
 		CinemaClientConfig config, double temperatureC, double humidityPercent,
 		double pressureKpa, DirectionalPlan plan, Set<String> producedRayKeys) {
 		if (!lateScatteringEnabled(config) || taps == null || taps.isEmpty()) {
+			return List.of();
+		}
+		if (rtEarlyDiffuseActive(config)) {
 			return List.of();
 		}
 		List<ScatterContribution> contributions = new ArrayList<>();
@@ -1391,6 +1699,9 @@ public final class AvReceiverPlayback {
 		double pressureKpa, Vec3 listener, Vec3 forward,
 		DirectionalPlan plan) {
 		if (!lateScatteringEnabled(config) || taps == null || taps.isEmpty()) {
+			return new RayResult(List.of(), Set.of());
+		}
+		if (rtEarlyDiffuseActive(config)) {
 			return new RayResult(List.of(), Set.of());
 		}
 		List<LateReflectionBus.Tap> rays = new ArrayList<>();
@@ -1453,21 +1764,15 @@ public final class AvReceiverPlayback {
 					scatterTapsAboveDelay++;
 					continue;
 				}
-				if (!LateReflectionAudibility.audible(amplitude,
-					lateBusFloorPower)) {
-					scatterTapsBelowFloor++;
-					continue;
-				}
 				Point3 direction = directions.get(index);
 				Vec3 world = new Vec3(direction.x(), direction.y(),
 					direction.z());
 				float[] worldDirection = toWorldDirection(world);
-				float[] listenerDirection = toListenerSpace(world, forward);
-				Vbap.Weights weights = Vbap.pan(listenerDirection,
-					physicalSpeakerPositions, physicalSpeakerChannels);
+				// engineTaps() assigns the VBAP weights from the wet layout;
+				// a second pan here would be discarded and can rebuild the
+				// convex hull for nothing.
 				rays.add(new LateReflectionBus.Tap(route.channel(), delay,
-					amplitude, cutoff, worldDirection,
-					weights.channels(), weights.weights(),
+					amplitude, cutoff, worldDirection, null, null,
 					"diffuse:" + tap.key() + ":" + index, filter)
 					.withOrder(1));
 				rayAdded = true;
@@ -1490,6 +1795,9 @@ public final class AvReceiverPlayback {
 		Vec3 listener, Vec3 forward, long nowMillis) {
 		if (!lateScatteringEnabled(config) || candidates == null
 			|| candidates.isEmpty()) {
+			return new PathScatterResult(List.of(), List.of());
+		}
+		if (rtEarlyDiffuseActive(config)) {
 			return new PathScatterResult(List.of(), List.of());
 		}
 		Map<String, ScatterRayBudget.Budget> budgets =
@@ -1647,19 +1955,13 @@ public final class AvReceiverPlayback {
 				scatterTapsAboveDelay++;
 				continue;
 			}
-			if (!LateReflectionAudibility.audible(amplitude * rayScale,
-				lateBusFloorPower)) {
-				scatterTapsBelowFloor++;
-				continue;
-			}
 			Point3 direction = directions.get(index);
 			Vec3 world = new Vec3(direction.x(), direction.y(), direction.z());
 			float[] worldDirection = toWorldDirection(world);
-			Vbap.Weights weights = Vbap.pan(toListenerSpace(world, forward),
-				physicalSpeakerPositions, physicalSpeakerChannels);
+			// Pan weights come from engineTaps() only.
 			rays.add(new LateReflectionBus.Tap(path.channel(), delay,
 				amplitude * rayScale, cutoff, worldDirection,
-				weights.channels(), weights.weights(),
+				null, null,
 				"diffuse:" + path.sourcePathKey() + ":" + index, filter)
 				.withOrder(path.order()));
 		}
@@ -1716,10 +2018,6 @@ public final class AvReceiverPlayback {
 			scatterTapsAboveDelay++;
 			return null;
 		}
-		if (!LateReflectionAudibility.audible(amplitude, lateBusFloorPower)) {
-			scatterTapsBelowFloor++;
-			return null;
-		}
 		double cutoff = Math.max(2_000.0,
 			12_000.0 - 6_000.0 * meanHigh - 150.0 * distanceMeters);
 		return new ScatterContribution(channel, amplitude * amplitude, delay,
@@ -1767,6 +2065,11 @@ public final class AvReceiverPlayback {
 		}
 	}
 
+	private static boolean rtEarlyDiffuseActive(CinemaClientConfig config) {
+		return RT_EARLY_DIFFUSE_ENABLED && config != null
+			&& config.lateReverb() && config.rayTracingEnabled();
+	}
+
 	private static boolean lateScatteringEnabled(CinemaClientConfig config) {
 		return config != null && config.lateReverb()
 			&& config.scatteringEnabled();
@@ -1811,10 +2114,6 @@ public final class AvReceiverPlayback {
 			lateTapsAboveDelay++;
 			return null;
 		}
-		if (!LateReflectionAudibility.audible(tapGain, lateBusFloorPower)) {
-			lateTapsBelowFloor++;
-			return null;
-		}
 		Point3 lastPoint = path.reflectionPoints()
 			.get(path.reflectionPoints().size() - 1);
 		// VBAP needs the direction from the listener to the virtual source.
@@ -1825,10 +2124,9 @@ public final class AvReceiverPlayback {
 		Vec3 arrival = new Vec3(lastPoint.x() - listener.x,
 			lastPoint.y() - listener.y, lastPoint.z() - listener.z);
 		float[] direction = toWorldDirection(arrival);
-		Vbap.Weights weights = Vbap.pan(toListenerSpace(arrival, forward),
-			physicalSpeakerPositions, physicalSpeakerChannels);
+		// engineTaps() is the single place that assigns VBAP output weights.
 		LateReflectionBus.Tap tap = LateReflectionBus.Tap.fromPath(path, gain,
-			direction, weights.channels(), weights.weights(),
+			direction, null, null,
 			config.lateMaterialEq(), CinemaAudioEngine.SAMPLE_RATE);
 		if (delay == path.delaySeconds()) {
 			return tap;
@@ -1836,7 +2134,7 @@ public final class AvReceiverPlayback {
 		return new LateReflectionBus.Tap(tap.channel(), delay, tap.gain(),
 			tap.dampingHz(), tap.direction(), tap.outputChannels(),
 			tap.outputWeights(), tap.key(), tap.materialFilter(),
-			tap.order());
+			tap.order(), tap.bands());
 	}
 
 	private static List<ReflectionTap> selectFirstOrderTaps(
@@ -2032,6 +2330,9 @@ public final class AvReceiverPlayback {
 			latePathResetPending = false;
 			scatterTaps = List.of();
 			currentLateTaps = List.of();
+			rtTailProfile = null;
+				gpuSpecularLateTaps = List.of();
+			publishReflections();
 			engineTaps(currentLateTaps);
 			return;
 		}
@@ -2061,6 +2362,9 @@ public final class AvReceiverPlayback {
 			// build catches up; only a genuinely empty set publishes nothing.
 			if (!order2Taps.isEmpty() || currentLateTaps.isEmpty()) {
 				currentLateTaps = withScatter(order2Taps);
+				rtTailProfile = null;
+						gpuSpecularLateTaps = List.of();
+				publishReflections();
 				engineTaps(currentLateTaps);
 			}
 		} else if (moved) {
@@ -2360,6 +2664,9 @@ public final class AvReceiverPlayback {
 		tapListener = job.listener;
 		tapForward = job.forward;
 		currentLateTaps = withScatter(latePathTaps);
+		rtTailProfile = null;
+		gpuSpecularLateTaps = List.of();
+		publishReflections();
 		engineTaps(currentLateTaps);
 		latePathBuildActive = false;
 		publishedOrder = PUBLISHED_ORDER_MIRROR;
@@ -2403,6 +2710,7 @@ public final class AvReceiverPlayback {
 		final int rays;
 		final int bounces;
 		final RtLateFieldBins bins;
+		final float[] edr = new float[CudaRayTracer.EDR_VALUES];
 		final long startNanos = System.nanoTime();
 		int pass;
 		int connected;
@@ -2420,9 +2728,106 @@ public final class AvReceiverPlayback {
 		}
 	}
 
+	/**
+	 * Converts the GPU EDR grid into a per-input, per-band decay profile for
+	 * the continuous diffuse tail. The time axis is kept so each band can decay
+	 * at its own measured rate; a channel with no late energy is left null.
+	 */
+	private static LateTailProfile tailProfileFromEdr(float[] edr) {
+		if (edr == null || edr.length < CudaRayTracer.EDR_VALUES) {
+			return null;
+		}
+		return LateTailProfile.fromEdr(edr, CudaRayTracer.EDR_TIME_BINS,
+			CudaRayTracer.EDR_BIN_SECONDS, RtLateFieldBins.CHANNELS,
+			HighFrequencyBands.COUNT);
+	}
+
+	/** One-line diagnostic: measured per-band T30 and 20 kHz / 1 kHz tilt. */
+	private static String tailSummary(LateTailProfile profile) {
+		if (profile == null) {
+			return "legacy";
+		}
+		double oneK = averageT30(profile, 0);
+		double fourK = averageT30(profile, 2);
+		double eightK = averageT30(profile, 3);
+		double sixteenK = averageT30(profile, 4);
+		double tilt = 0.0;
+		int tiltCount = 0;
+		for (int input = 0; input < profile.inputs(); input++) {
+			float[] bands = profile.tilt(input);
+			if (bands == null || bands.length < HighFrequencyBands.COUNT) {
+				continue;
+			}
+			tilt += bands[HighFrequencyBands.COUNT - 1]
+				/ Math.max(1.0e-6, bands[0]);
+			tiltCount++;
+		}
+		if (tiltCount > 0) {
+			tilt /= tiltCount;
+		}
+		return String.format(java.util.Locale.ROOT,
+			"edr t30 1k/4k/8k/16k=%.2f/%.2f/%.2f/%.2f tilt=%.2f",
+			oneK, fourK, eightK, sixteenK, tilt);
+	}
+
+	/** Least-squares T30 of one EDR band, averaged over measured inputs. */
+	private static double averageT30(LateTailProfile profile, int band) {
+		double sum = 0.0;
+		int count = 0;
+		for (int input = 0; input < profile.inputs(); input++) {
+			double estimate = bandT30(profile, input, band);
+			if (Double.isFinite(estimate) && estimate > 0.0) {
+				sum += estimate;
+				count++;
+			}
+		}
+		return count == 0 ? Double.NaN : sum / count;
+	}
+
+	private static double bandT30(LateTailProfile profile, int input,
+								  int band) {
+		double peak = profile.energyAt(input, band, 0.0);
+		if (!(peak > 0.0)) {
+			return Double.NaN;
+		}
+		double floor = peak * 1.0e-3;
+		int bins = Math.min(profile.bins(),
+			Math.max(2, (int) Math.floor(0.8 / profile.binSeconds())));
+		double sx = 0.0;
+		double sy = 0.0;
+		double sxx = 0.0;
+		double sxy = 0.0;
+		int points = 0;
+		for (int bin = 0; bin < bins; bin++) {
+			double time = (bin + 0.5) * profile.binSeconds();
+			double energy = profile.energyAt(input, band, time);
+			if (energy < floor) {
+				break;
+			}
+			double y = Math.log10(Math.max(1.0e-12, energy));
+			sx += time;
+			sy += y;
+			sxx += time * time;
+			sxy += time * y;
+			points++;
+		}
+		if (points < 3) {
+			return Double.NaN;
+		}
+		double denominator = points * sxx - sx * sx;
+		if (Math.abs(denominator) < 1.0e-12) {
+			return Double.NaN;
+		}
+		double slope = (points * sxy - sx * sy) / denominator;
+		if (!(slope < 0.0)) {
+			return Double.NaN;
+		}
+		// slope is log10(energy)/second; dB/s is 10x that.
+		return -60.0 / (10.0 * slope);
+	}
+
 	/** Golden-ratio phase for the next pass, in {@code [0,1)}. */
-	private float nextRtRayOffset() {
-		rtPassSerial++;
+	private float nextRtRayOffset() {		rtPassSerial++;
 		double phase = (rtPassSerial * RT_PASS_PHASE_STEP) % 1.0;
 		return (float) phase;
 	}
@@ -2444,8 +2849,9 @@ public final class AvReceiverPlayback {
 	}
 
 	/**
-	 * Direct-path distance and flight-time offset per 5.1 channel. Both are
-	 * needed to express a hit in the bus delay domain (excess over direct).
+	 * Direct-path distance and flight-time offset per 5.1 channel. World
+	 * coordinates give blocks, while the acoustic equations need metres, so
+	 * {@code directMeters} is converted explicitly here.
 	 */
 	private void rtDirectPaths(int[] channelSpeaker, Vec3 listener,
 							   double[] directMeters, double[] directDelay) {
@@ -2462,7 +2868,9 @@ public final class AvReceiverPlayback {
 				double dx = position[0] - listener.x;
 				double dy = position[1] - listener.y;
 				double dz = position[2] - listener.z;
-				directMeters[channel] = Math.sqrt(dx * dx + dy * dy + dz * dz);
+				double directBlocks = Math.sqrt(dx * dx + dy * dy + dz * dz);
+				directMeters[channel] =
+					AcousticScale.blocksToMeters(directBlocks);
 			}
 			if (physicalSpeakerDirectDelays != null
 				&& speakerIndex < physicalSpeakerDirectDelays.length) {
@@ -2473,10 +2881,23 @@ public final class AvReceiverPlayback {
 
 	/**
 	 * Folds one pass into the delay/direction bins. Only order >= 3 hits that
-	 * reached a speaker count: orders 1-2 are owned by the exact solver.
+	 * reached a speaker count: orders 1-2 are owned by the exact solver. Every
+	 * speaker channel of a hit is folded, each with its own full-path delay.
 	 *
 	 * @return number of hits that entered the bins
 	 */
+	/**
+	 * Mid-band scattering of one material index, or 1.0 when the index is
+	 * unknown. Used only for the R4 Peak/Diffuse classification.
+	 */
+	private double materialScatter(int material) {
+		AcousticVoxelGrid grid = rtGrid;
+		if (grid == null || material < 0 || material >= grid.materials.size()) {
+			return 1.0;
+		}
+		return grid.materials.get(material).scattering();
+	}
+
 	private int foldRtHits(RtBuild build, CudaRayTracer.Hit[] hits,
 						   Vec3 listener) {
 		int[] channelSpeaker = rtChannelSpeakers();
@@ -2488,23 +2909,36 @@ public final class AvReceiverPlayback {
 		maxDelay = Math.min(maxDelay, RtLateFieldBins.MAX_DELAY_SECONDS);
 		int connected = 0;
 		for (CudaRayTracer.Hit hit : hits) {
-			int channel = hit.channel();
-			if (channel < 0 || channel >= directMeters.length
-				|| !(hit.gain() > 0.0f)) {
+			if (hit == null || hit.order() < RT_MIN_ORDER) {
 				continue;
 			}
-			if (hit.order() < RT_MIN_ORDER) {
-				continue;
+			boolean added = false;
+			for (int channel = 0; channel < RtLateFieldBins.CHANNELS;
+				 channel++) {
+				float gain = hit.channelGain(channel);
+				if (!(gain > 1.0e-9f) || !Float.isFinite(gain)) {
+					continue;
+				}
+				// channelDelay already includes hit -> speaker, so this is the
+				// complete path in metres.
+				double pathMeters = hit.channelDelay(channel)
+					* DirectPropagationDelay.SPEED_OF_SOUND;
+				// Same convention as lateTapFromPath: excess delay over the
+				// direct path, plus the mod's direct flight-time offset.
+				double tapDelay = (pathMeters - directMeters[channel])
+					/ DirectPropagationDelay.SPEED_OF_SOUND
+					+ directDelay[channel];
+				if (!(tapDelay >= 0.0) || tapDelay >= maxDelay) {
+					continue;
+				}
+				if (build.bins.add(channel, tapDelay, hit.dirX(), hit.dirY(),
+					hit.dirZ(), gain, hit.high(), hit.order(),
+					hit.material(), materialScatter(hit.material()),
+					hit.bands())) {
+					added = true;
+				}
 			}
-			double pathMeters = hit.delaySeconds() * 343.0;
-			// Same convention as lateTapFromPath: excess delay over the direct
-			// path, plus the mod's direct flight-time offset.
-			double tapDelay = (pathMeters - directMeters[channel])
-				/ DirectPropagationDelay.SPEED_OF_SOUND + directDelay[channel];
-			if (!(tapDelay >= 0.0) || tapDelay >= maxDelay) {
-				continue;
-			}
-			if (build.bins.accumulate(hit, tapDelay)) {
+			if (added) {
 				connected++;
 			}
 		}
@@ -2626,11 +3060,19 @@ public final class AvReceiverPlayback {
 					position[1], position[2], channel, 1.0f));
 			}
 			float metersPerBlock = (float) AcousticScale.blocksToMeters(1.0);
+			float[] airAlpha = HighFrequencyBands.airAttenuationNepersPerMeter(
+				config.airTemperatureC(), config.airHumidityPercent(),
+				AirAbsorption.REFERENCE_PRESSURE_KPA);
 			long traceStart = System.nanoTime();
-			CudaRayTracer.Hit[] hits = rtTracer.trace((float) listener.x,
-				(float) listener.y, (float) listener.z, rays, bounces,
-				RT_MAX_DISTANCE_METERS, metersPerBlock, speakers,
-				nextRtRayOffset());
+			CudaRayTracer.TraceResult trace = rtTracer.traceWithEdr(
+				(float) listener.x, (float) listener.y, (float) listener.z,
+				rays, bounces, RT_MAX_DISTANCE_METERS, metersPerBlock, speakers,
+				nextRtRayOffset(), RT_MIN_ORDER,
+				CudaRayTracer.NORM_FOUR_PI_OVER_RAYS, airAlpha);
+			CudaRayTracer.Hit[] hits = trace.hits();
+			for (int i = 0; i < build.edr.length; i++) {
+				build.edr[i] += trace.edr()[i];
+			}
 			build.traceNanos += System.nanoTime() - traceStart;
 			if (hits.length == 0) {
 				rtBuild = null;
@@ -2647,14 +3089,6 @@ public final class AvReceiverPlayback {
 
 			long convertStart = System.nanoTime();
 			WetLayout.Frame frame = frameFor(listener, forward);
-			List<RtLateFieldBins.BinTap> binTaps = build.bins.taps(0.0);
-			if (binTaps.isEmpty()) {
-				rtBuild = null;
-				return false;
-			}
-			binTaps.sort(java.util.Comparator.comparingDouble(
-				RtLateFieldBins.BinTap::gain).reversed());
-			List<LateReflectionBus.Tap> candidates = new ArrayList<>();
 			int[] channelSpeaker = rtChannelSpeakers();
 			double[] directMeters = new double[RtLateFieldBins.CHANNELS];
 			double[] directDelay = new double[RtLateFieldBins.CHANNELS];
@@ -2662,6 +3096,19 @@ public final class AvReceiverPlayback {
 			double temperatureC = config.airTemperatureC();
 			double humidityPercent = config.airHumidityPercent();
 			double pressureKpa = AirAbsorption.REFERENCE_PRESSURE_KPA;
+			// Order-1/2 diffuse NEE is published as early reflections before
+			// the late bins are inspected, so it survives an empty late field.
+			publishReflections();
+			List<RtLateFieldBins.BinTap> binTaps = build.bins.taps(0.0,
+				rtGrid == null ? null : rtGrid.materials,
+				temperatureC, humidityPercent, pressureKpa);
+			if (binTaps.isEmpty()) {
+				rtBuild = null;
+				return false;
+			}
+			binTaps.sort(java.util.Comparator.comparingDouble(
+				RtLateFieldBins.BinTap::gain).reversed());
+			List<LateReflectionBus.Tap> candidates = new ArrayList<>();
 			for (RtLateFieldBins.BinTap bin : binTaps) {
 				int channel = bin.channel();
 				int speakerIndex = channel;
@@ -2671,14 +3118,6 @@ public final class AvReceiverPlayback {
 				float[] world = {bin.direction()[0], bin.direction()[1],
 					bin.direction()[2]};
 				float[] local = frame.toLocalDirection(world);
-				if (matchesPremium(channel, bin.delaySeconds(), local)) {
-					continue;
-				}
-				Vbap.Weights weights = Vbap.pan(local, physicalSpeakerPositions,
-					physicalSpeakerChannels);
-				if (weights.isEmpty()) {
-					continue;
-				}
 				double tapDelay = bin.delaySeconds();
 				String key = "rt:" + channel + ":"
 					+ Math.round(tapDelay * 1_000.0) + ":"
@@ -2689,38 +3128,15 @@ public final class AvReceiverPlayback {
 				// only the distance term and attaches the three-band filter.
 				AcousticMaterial material = materialFor(bin.material());
 				// The bin delay is listener-relative; recover the travelled
-				// path so the directivity and air terms stay physical.
+				// path in metres, then convert to blocks for world geometry.
 				double pathMeters = (tapDelay - directDelay[channel])
 					* DirectPropagationDelay.SPEED_OF_SOUND
 					+ directMeters[channel];
 				pathMeters = Math.max(0.0, pathMeters);
-				Vec3 firstReflection = new Vec3(
-					listener.x + world[0] * pathMeters,
-					listener.y + world[1] * pathMeters,
-					listener.z + world[2] * pathMeters);
-				double gain = bin.gain() * RT_GAIN;
+				double gain = bin.gain();
 				if (speakerIndex >= 0
-					&& speakerIndex < physicalSpeakerProfiles.length) {
-					SpeakerDataProfile profile =
-						physicalSpeakerProfiles[speakerIndex];
-					Vec3 frontPosition = physicalSpeakerFronts[speakerIndex];
-					Vec3 speakerForward = physicalSpeakerForwards[speakerIndex];
-					if (profile != null && frontPosition != null
-						&& speakerForward != null) {
-						SpeakerDirectivityService.Angles angles =
-							SpeakerDirectivityService.angles(frontPosition,
-								speakerForward, firstReflection);
-						CommonAcousticFirProfile fir =
-							CommonAcousticFirProfile.reflection(profile,
-								angles.horizontal(), angles.vertical(),
-								pathMeters, config.airAbsorption(),
-								temperatureC, humidityPercent, pressureKpa,
-								material, OcclusionResult.NONE,
-								speakerIndex < physicalSpeakerSubwoofers.length
-									? physicalSpeakerSubwoofers[speakerIndex] : null);
-						gain *= physicalSpeakerGains[speakerIndex]
-							* overallGain(fir);
-					}
+					&& speakerIndex < physicalSpeakerGains.length) {
+					gain *= physicalSpeakerGains[speakerIndex];
 				}
 				boolean materialEq = config.lateMaterialEq();
 				double damping = Math.max(2_000.0, materialEq
@@ -2731,9 +3147,11 @@ public final class AvReceiverPlayback {
 					? MaterialReflectionFilter.of(material,
 						CinemaAudioEngine.SAMPLE_RATE)
 					: MaterialReflectionFilter.FLAT;
+				// Pan weights are assigned once in engineTaps() via the wet
+				// layout; passing null avoids a duplicate Vbap.pan here.
 				candidates.add(new LateReflectionBus.Tap(channel, tapDelay, gain,
-					damping, world, weights.channels(), weights.weights(), key,
-					filter, Math.min(4, bin.order())));
+					damping, world, null, null, key,
+					filter, Math.min(4, bin.order()), bin.bands()));
 			}
 			if (candidates.isEmpty()) {
 				rtBuild = null;
@@ -2762,6 +3180,7 @@ public final class AvReceiverPlayback {
 			tapListener = listener;
 			tapForward = forward;
 			currentLateTaps = withScatter(combined);
+			rtTailProfile = tailProfileFromEdr(build.edr);
 			engineTaps(currentLateTaps);
 			publishedOrder = PUBLISHED_ORDER_RT;
 			lastScatterRefreshMillis = System.currentTimeMillis();
@@ -2769,7 +3188,7 @@ public final class AvReceiverPlayback {
 				"{}: late bus publishedOrder=3 solver=raytrace order>=3 rays={} "
 					+ "bounces={} passes={} connected={} taps={} maxGain={} "
 					+ "powerDb={} grid={}x{}x{} gridMs={} traceMs={} "
-					+ "convertMs={} totalMs={}",
+					+ "convertMs={} totalMs={} earlyDiffuse={} tail={}",
 				receiverPos.toShortString(), rays, bounces, build.passes,
 				build.connected, rtTaps.size(),
 				String.format(java.util.Locale.ROOT, "%.4f", rtMax),
@@ -2778,7 +3197,8 @@ public final class AvReceiverPlayback {
 				rtGrid.sizeX, rtGrid.sizeY, rtGrid.sizeZ,
 				build.gridNanos / 1.0e6, build.traceNanos / 1.0e6,
 				(System.nanoTime() - convertStart) / 1.0e6,
-				(System.nanoTime() - build.startNanos) / 1.0e6);
+				(System.nanoTime() - build.startNanos) / 1.0e6,
+				tailSummary(rtTailProfile));
 			rtBuild = null;
 			return true;
 		} catch (Throwable t) {
@@ -2792,39 +3212,96 @@ public final class AvReceiverPlayback {
 	}
 
 	private AcousticVoxelGrid buildRtGrid(ClientLevel level, Vec3 listener) {
-		double minX = listener.x;
-		double maxX = listener.x;
-		double minY = listener.y;
-		double maxY = listener.y;
-		double minZ = listener.z;
-		double maxZ = listener.z;
-		for (float[] position : physicalSpeakerWorldPositions) {
-			if (position == null) {
-				continue;
-			}
-			minX = Math.min(minX, position[0]);
-			maxX = Math.max(maxX, position[0]);
-			minY = Math.min(minY, position[1]);
-			maxY = Math.max(maxY, position[1]);
-			minZ = Math.min(minZ, position[2]);
-			maxZ = Math.max(maxZ, position[2]);
+		RoomAcousticSnapshot snapshot = AcousticScene.snapshot();
+		AcousticRoom room = snapshot == null ? null : snapshot.room();
+		if (room != null && !room.valid()) {
+			room = null;
 		}
-		int x0 = (int) Math.floor(minX) - RT_GRID_MARGIN;
-		int x1 = (int) Math.ceil(maxX) + RT_GRID_MARGIN;
-		int z0 = (int) Math.floor(minZ) - RT_GRID_MARGIN;
-		int z1 = (int) Math.ceil(maxZ) + RT_GRID_MARGIN;
-		int y0 = Math.max(level.getMinBuildHeight(),
-			(int) Math.floor(minY) - RT_GRID_MARGIN);
-		int y1 = Math.min(level.getMaxBuildHeight() - 1,
-			(int) Math.ceil(maxY) + RT_GRID_MARGIN);
-		long cells = (long) (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
+		int minBuildHeight = level.getMinBuildHeight();
+		int maxBuildHeight = level.getMaxBuildHeight() - 1;
+		int[] bounds = rtGridBounds(listener.x, listener.y, listener.z,
+			physicalSpeakerWorldPositions, room, minBuildHeight,
+			maxBuildHeight, RT_GRID_MARGIN);
+		long cells = cellCount(bounds);
+		if (cells > AcousticVoxelGrid.MAX_CELLS && room != null) {
+			// A large detected room can exceed the voxel budget. Fall back to
+			// the listener/speaker box instead of disabling ray tracing.
+			CinemaLog.warn(CinemaLog.RECEIVER,
+				"{}: ray-trace grid with room bounds too large ({} cells), "
+					+ "falling back to listener/speaker bounds",
+				receiverPos.toShortString(), cells);
+			bounds = rtGridBounds(listener.x, listener.y, listener.z,
+				physicalSpeakerWorldPositions, null, minBuildHeight,
+				maxBuildHeight, RT_GRID_MARGIN);
+			cells = cellCount(bounds);
+		}
 		if (cells <= 0 || cells > AcousticVoxelGrid.MAX_CELLS) {
 			CinemaLog.warn(CinemaLog.RECEIVER,
 				"{}: ray-trace grid too large ({} cells), skipping",
 				receiverPos.toShortString(), cells);
 			return null;
 		}
-		return AcousticVoxelGrid.from(level, x0, y0, z0, x1, y1, z1);
+		return AcousticVoxelGrid.from(level, bounds[0], bounds[1], bounds[2],
+			bounds[3], bounds[4], bounds[5]);
+	}
+
+	/**
+	 * Inclusive voxel bounds for the RT grid: listener + speakers, optionally
+	 * unioned with the detected room box, then grown by {@code margin} and
+	 * clamped to the build height. Returns null when the box is empty.
+	 */
+	static int[] rtGridBounds(double listenerX, double listenerY,
+							  double listenerZ, float[][] speakerPositions,
+							  AcousticRoom room, int minBuildHeight,
+							  int maxBuildHeight, int margin) {
+		double minX = listenerX;
+		double maxX = listenerX;
+		double minY = listenerY;
+		double maxY = listenerY;
+		double minZ = listenerZ;
+		double maxZ = listenerZ;
+		if (speakerPositions != null) {
+			for (float[] position : speakerPositions) {
+				if (position == null) {
+					continue;
+				}
+				minX = Math.min(minX, position[0]);
+				maxX = Math.max(maxX, position[0]);
+				minY = Math.min(minY, position[1]);
+				maxY = Math.max(maxY, position[1]);
+				minZ = Math.min(minZ, position[2]);
+				maxZ = Math.max(maxZ, position[2]);
+			}
+		}
+		if (room != null && room.valid()) {
+			Vec3 acousticMin = room.acousticMin();
+			Vec3 acousticMax = room.acousticMax();
+			minX = Math.min(minX, acousticMin.x);
+			maxX = Math.max(maxX, acousticMax.x);
+			minY = Math.min(minY, acousticMin.y);
+			maxY = Math.max(maxY, acousticMax.y);
+			minZ = Math.min(minZ, acousticMin.z);
+			maxZ = Math.max(maxZ, acousticMax.z);
+		}
+		int x0 = (int) Math.floor(minX) - margin;
+		int x1 = (int) Math.ceil(maxX) + margin;
+		int z0 = (int) Math.floor(minZ) - margin;
+		int z1 = (int) Math.ceil(maxZ) + margin;
+		int y0 = Math.max(minBuildHeight, (int) Math.floor(minY) - margin);
+		int y1 = Math.min(maxBuildHeight, (int) Math.ceil(maxY) + margin);
+		if (x1 < x0 || y1 < y0 || z1 < z0) {
+			return null;
+		}
+		return new int[]{x0, y0, z0, x1, y1, z1};
+	}
+
+	private static long cellCount(int[] bounds) {
+		if (bounds == null) {
+			return 0L;
+		}
+		return (long) (bounds[3] - bounds[0] + 1)
+			* (bounds[4] - bounds[1] + 1)
+			* (bounds[5] - bounds[2] + 1);
 	}
 
 	/** Resolves a voxel material index for the tap filter. */
@@ -2837,36 +3314,6 @@ public final class AvReceiverPlayback {
 	}
 
 	/** Drops RT taps that duplicate a discrete premium path. */
-	private boolean matchesPremium(int channel, double delay, float[] direction) {
-		return matchesPremium(premiumOrder2Sources, channel, delay, direction);
-	}
-
-	private static boolean matchesPremium(List<ReflectionSource> sources,
-										  int channel, double delay,
-										  float[] direction) {
-		if (sources == null || sources.isEmpty() || direction == null) {
-			return false;
-		}
-		for (ReflectionSource source : sources) {
-			if (source.channel() != channel
-				|| Math.abs(source.delaySeconds() - delay)
-					> RT_DEDUP_DELAY_SECONDS) {
-				continue;
-			}
-			double length = Math.sqrt(source.x() * source.x()
-				+ source.y() * source.y() + source.z() * source.z());
-			if (length < 1.0e-6) {
-				continue;
-			}
-			double dot = (source.x() * direction[0]
-				+ source.y() * direction[1] + source.z() * direction[2])
-				/ length;
-			if (dot >= RT_DEDUP_ANGLE) {
-				return true;
-			}
-		}
-		return false;
-	}
 
 	/**
 	 * Mirrors {@code LateReflectionBus.setTaps}: invalid taps are discarded and
@@ -2881,8 +3328,7 @@ public final class AvReceiverPlayback {
 			CinemaAudioEngine.lateBusMaxDelaySeconds());
 		int valid = 0;
 		for (LateReflectionBus.Tap tap : taps) {
-			if (tap != null && LateReflectionAudibility.audible(tap.gain(),
-				lateBusFloorPower) && tap.delaySeconds() < maxDelay) {
+			if (tap != null && tap.delaySeconds() < maxDelay) {
 				valid++;
 			}
 		}
@@ -2890,8 +3336,23 @@ public final class AvReceiverPlayback {
 	}
 
 	/**
-	 * Replaces any existing {@code scatter:*} taps with the latest diffuse
-	 * send while preserving the exact order-1/2 taps.
+	 * Publishes the fallback specular sources only while the unified RIR matrix
+	 * is not ready. Once the matrix exists, all reflections are rendered by
+	 * {@code LateRirPath} and no per-source early reflections are published.
+	 */
+	private void publishReflections() {
+		CinemaAudioEngine engine = audio;
+		boolean unified = engine != null && CinemaAudioEngine.lateRirEnabled()
+			&& engine.exportLateMatrix() != null;
+		currentReflectionSources = unified ? List.of() : specularReflections;
+		if (engine != null) {
+			engine.setReflections(currentReflectionSources);
+		}
+	}
+
+	/**
+	 * Replaces any existing {@code scatter:*} / {@code early:*} / {@code rtdiff:*}
+	 * taps with the latest early lists while preserving the base late taps.
 	 */
 	private List<LateReflectionBus.Tap> withScatter(
 		List<LateReflectionBus.Tap> base) {
@@ -2903,23 +3364,30 @@ public final class AvReceiverPlayback {
 				break;
 			}
 		}
-		if (scatterTaps.isEmpty() && !hasScatter) {
+		if (scatterTaps.isEmpty() && earlySpecularTaps.isEmpty()
+			&& gpuSpecularLateTaps.isEmpty() && !hasScatter) {
 			return source;
 		}
 		List<LateReflectionBus.Tap> merged = new ArrayList<>(
-			source.size() + scatterTaps.size());
+			source.size() + scatterTaps.size() + earlySpecularTaps.size()
+				+ gpuSpecularLateTaps.size());
 		for (LateReflectionBus.Tap tap : source) {
 			if (!isScatterTap(tap)) {
 				merged.add(tap);
 			}
 		}
 		merged.addAll(scatterTaps);
+		merged.addAll(earlySpecularTaps);
+		merged.addAll(gpuSpecularLateTaps);
 		return List.copyOf(merged);
 	}
 
 	private static boolean isScatterTap(LateReflectionBus.Tap tap) {
 		return tap.key().startsWith("scatter:")
-			|| tap.key().startsWith("diffuse:");
+			|| tap.key().startsWith("diffuse:")
+			|| tap.key().startsWith("early:")
+			|| tap.key().startsWith("spec:")
+			|| tap.key().startsWith("rtdiff:");
 	}
 
 	/**
@@ -2953,6 +3421,8 @@ public final class AvReceiverPlayback {
 		}
 		long now = System.currentTimeMillis();
 		WetLayout.Frame frame = wetFrame();
+		boolean physicalLate = CinemaAudioEngine.lateRirEnabled();
+		wetLayoutBuilder.setGhostsEnabled(!physicalLate);
 		WetLayout.Layout layout = wetLayoutBuilder.build(taps,
 			physicalSpeakerWorldPositions, physicalSpeakerChannels,
 			frame, now);
@@ -2980,10 +3450,14 @@ public final class AvReceiverPlayback {
 					|| tap.key().startsWith("rt:"))) {
 				int[] lfe = layout.lfeIndices();
 				if (lfe.length > 0) {
-					float weight = (float) (1.0 / Math.sqrt(lfe.length));
-					float[] weights = new float[lfe.length];
-					java.util.Arrays.fill(weights, weight);
-					rendered.add(tap.withOutput(lfe, weights));
+					int[] outputs = physicalLate
+						? sourceIndices(layout, lfe) : lfe;
+					if (outputs.length > 0) {
+						float weight = (float) (1.0 / Math.sqrt(outputs.length));
+						float[] weights = new float[outputs.length];
+						java.util.Arrays.fill(weights, weight);
+						rendered.add(tap.withOutput(outputs, weights));
+					}
 				}
 				continue;
 			}
@@ -2993,6 +3467,9 @@ public final class AvReceiverPlayback {
 			// this conversion only happens when the tap set is (re)built.
 			Vbap.Weights weights = layout.pan(
 				frame.toLocalDirection(tap.direction()), directional);
+			if (physicalLate) {
+				weights = remapToSources(layout, weights);
+			}
 			if (weights.isEmpty()) {
 				continue;
 			}
@@ -3001,10 +3478,76 @@ public final class AvReceiverPlayback {
 		}
 		engine.setWetLayout(layout.pointCount(), layout.positions(),
 			layout.lfeIndices());
-		float floorAmplitude = Double.isFinite(lateBusFloorPower)
-			? (float) Math.sqrt(lateBusFloorPower) : Float.MAX_VALUE;
+		float floorAmplitude = 0.0f;
+		engineLateTaps = List.copyOf(rendered);
+		engineLateMaxDelaySeconds = lateBusMaxDelaySeconds;
+		engineLateMinGain = floorAmplitude;
 		engine.setLateReflectionTaps(List.copyOf(rendered),
-			lateBusMaxDelaySeconds, floorAmplitude);
+			lateBusMaxDelaySeconds, floorAmplitude, rtTailProfile);
+	}
+
+	private static int[] sourceIndices(WetLayout.Layout layout, int[] points) {
+		int[] result = new int[points.length];
+		int count = 0;
+		for (int point : points) {
+			int source = layout.sourceIndex(point);
+			if (source < 0) {
+				continue;
+			}
+			boolean seen = false;
+			for (int i = 0; i < count; i++) {
+				if (result[i] == source) {
+					seen = true;
+					break;
+				}
+			}
+			if (!seen) {
+				result[count++] = source;
+			}
+		}
+		return java.util.Arrays.copyOf(result, count);
+	}
+
+	private static Vbap.Weights remapToSources(WetLayout.Layout layout,
+												Vbap.Weights weights) {
+		int[] channels = weights.channels();
+		float[] values = weights.weights();
+		int[] outputs = new int[channels.length];
+		float[] outputWeights = new float[channels.length];
+		int count = 0;
+		for (int i = 0; i < channels.length; i++) {
+			int source = layout.sourceIndex(channels[i]);
+			if (source < 0) {
+				continue;
+			}
+			int existing = -1;
+			for (int j = 0; j < count; j++) {
+				if (outputs[j] == source) {
+					existing = j;
+					break;
+				}
+			}
+			if (existing >= 0) {
+				outputWeights[existing] += values[i];
+			} else {
+				outputs[count] = source;
+				outputWeights[count] = values[i];
+				count++;
+			}
+		}
+		if (count == 0) {
+			return new Vbap.Weights(new int[0], new float[0]);
+		}
+		double sum = 0.0;
+		for (int i = 0; i < count; i++) {
+			sum += outputWeights[i] * outputWeights[i];
+		}
+		float norm = sum > 0.0 ? (float) Math.sqrt(sum) : 1.0f;
+		for (int i = 0; i < count; i++) {
+			outputWeights[i] /= norm;
+		}
+		return new Vbap.Weights(java.util.Arrays.copyOf(outputs, count),
+			java.util.Arrays.copyOf(outputWeights, count));
 	}
 
 	private WetLayout.Frame wetFrame() {
@@ -3326,16 +3869,6 @@ public final class AvReceiverPlayback {
 	/** Converts a metre threshold to the squared block distance used by Vec3. */
 	private static double thresholdSqrBlocks(double meters) {
 		return sq(AcousticScale.metersToBlocks(meters));
-	}
-
-	/** Quantises a power value to a dB grid to avoid limit-only republishes. */
-	private static double quantizePowerDb(double power, double stepDb) {
-		if (!(power > 0.0) || !Double.isFinite(power)
-			|| !(stepDb > 0.0) || !Double.isFinite(stepDb)) {
-			return power;
-		}
-		double db = 10.0 * Math.log10(power);
-		return Math.pow(10.0, Math.round(db / stepDb) * stepDb / 10.0);
 	}
 
 	private static double expectedPosition(ClientLevel level, AvReceiverBlockEntity receiver) {

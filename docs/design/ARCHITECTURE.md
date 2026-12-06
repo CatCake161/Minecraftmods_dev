@@ -6,8 +6,8 @@
 > **代码已按本文迁移完成**。`client/audio` 已并入 `client/media/audio`，
 > `client/media` 根只保留编排类；本次迁移为纯包移动，声学行为与默认值未变。
 >
-> 相关文档：[项目规划](../PLANNING.md)、[交接清单](../HANDOFF.md)、
-> [音频声学设计](AUDIO-ACOUSTICS.md)、[AV Receiver](AV-RECEIVER.md)。
+> 相关文档：[项目规划](../PLANNING.md)、[交接清单](../archive/HANDOFF-P1-A3.md)、
+> [音频声学设计](reference/AUDIO-ACOUSTICS.md)、[AV Receiver](AV-RECEIVER.md)。
 
 ## 1. 分层原则
 

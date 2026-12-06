@@ -1,5 +1,6 @@
 package com.example.cinema.network;
 
+import com.example.cinema.CinemaLog;
 import com.example.cinema.block.entity.AvReceiverBlockEntity;
 import com.example.cinema.item.RemoteBinding;
 import com.example.cinema.item.RemoteControlAccess;
@@ -51,7 +52,12 @@ public final class AvReceiverControlHandler {
 			case PAUSE -> receiver.pause();
 			case STOP -> receiver.stop();
 			case SEEK -> receiver.seek(payload.value());
-			case SET_VOLUME_DB -> receiver.setVolumeDb(payload.value());
+			case SET_VOLUME_DB -> {
+				receiver.setVolumeDb(payload.value());
+				CinemaLog.info(CinemaLog.RECEIVER,
+					"{}: server volume -> {} dBFS",
+					avReceiverPos.toShortString(), receiver.volumeDb());
+			}
 			case SET_MUTED -> receiver.setMuted(payload.value() >= 0.5);
 		}
 	}

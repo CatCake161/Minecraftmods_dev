@@ -90,6 +90,20 @@ public record Biquad(double b0, double b1, double b2, double a1, double a2) {
 	}
 
 	/**
+	 * Constant 0 dB peak band-pass (RBJ cookbook). Used to synthesise one
+	 * band-limited noise stream per EDR band; the peak gain stays at unity so
+	 * band levels are set solely by the envelope.
+	 */
+	public static Biquad bandPass(double frequencyHz, double q,
+								  double sampleRate) {
+		double w0 = angularFrequency(frequencyHz, sampleRate);
+		double alpha = Math.sin(w0) / (2.0 * clampQ(q));
+		double cos = Math.cos(w0);
+		return normalized(alpha, 0.0, -alpha,
+			1.0 + alpha, -2.0 * cos, 1.0 - alpha);
+	}
+
+	/**
 	 * First-order Butterworth low-pass expressed as a biquad. The bilinear
 	 * transform gives {@code K = tan(pi f0 / fs)} and
 	 * {@code H(z) = K(1 + z^-1) / ((1 + K) + (K - 1) z^-1)}.

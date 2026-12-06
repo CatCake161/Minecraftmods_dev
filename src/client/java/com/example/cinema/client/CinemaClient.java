@@ -9,6 +9,9 @@ import com.example.cinema.CinemaLog;
 import com.example.cinema.client.media.audio.dsp.FirBackend;
 import com.example.cinema.client.command.ClientAcousticsCommand;
 import com.example.cinema.client.command.ClientHelpCommand;
+import com.example.cinema.client.command.ClientIrCommand;
+import com.example.cinema.client.command.ClientM0Command;
+import com.example.cinema.client.command.ClientRirCommand;
 import com.example.cinema.client.command.ClientProjectorCommand;
 import com.example.cinema.client.command.ClientReceiverCommand;
 import com.example.cinema.client.command.ClientSpeakerDataCommand;
@@ -169,6 +172,15 @@ public class CinemaClient implements ClientModInitializer {
 
 		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
 			ClientReceiverCommand.register(dispatcher));
+
+		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
+			ClientIrCommand.register(dispatcher));
+
+		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
+			ClientM0Command.register(dispatcher));
+
+		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
+			ClientRirCommand.register(dispatcher));
 
 		ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
 			CinemaPlayer.stopActive(client);

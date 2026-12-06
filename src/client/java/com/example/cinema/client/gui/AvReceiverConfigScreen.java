@@ -1244,6 +1244,9 @@ public final class AvReceiverConfigScreen extends Screen {
 	}
 
 	private void sendVolume(double volumeDb) {
+		// Apply locally first so the audio engine reacts on this frame; the
+		// server payload keeps the block entity authoritative.
+		receiver.setVolumeDbClient(volumeDb);
 		AvReceiverControlClient.sendValue(receiver.getBlockPos(),
 			AvReceiverControlPayload.Action.SET_VOLUME_DB, volumeDb);
 	}
@@ -1816,6 +1819,7 @@ public final class AvReceiverConfigScreen extends Screen {
 
 	private final class VolumeSlider extends AbstractSliderButton {
 		private boolean dragging;
+		private long lastSentAtMillis;
 
 		private VolumeSlider(int x, int y, int width, int height) {
 			super(x, y, width, height, Component.empty(), volumeToValue(receiver.volumeDb()));
@@ -1864,6 +1868,13 @@ public final class AvReceiverConfigScreen extends Screen {
 		protected void onDrag(double mouseX, double mouseY, double dragX, double dragY) {
 			dragging = true;
 			super.onDrag(mouseX, mouseY, dragX, dragY);
+			long now = System.currentTimeMillis();
+			if (now - lastSentAtMillis >= 100L) {
+				lastSentAtMillis = now;
+				pendingVolumeDb = currentDb();
+				pendingVolumeUntilMillis = now + 1_500L;
+				sendVolume(pendingVolumeDb);
+			}
 		}
 
 		@Override

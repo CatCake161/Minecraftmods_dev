@@ -5,11 +5,11 @@ package com.example.cinema.client.media.audio.dsp;
  * the overlap-add convolver. Forward uses e^(-i*2*pi*k*n/N); inverse applies
  * the 1/N scale and e^(+i*2*pi*k*n/N).
  */
-final class Fft {
+public final class Fft {
 	private Fft() {
 	}
 
-	static void transform(double[] re, double[] im, boolean inverse) {
+	public static void transform(double[] re, double[] im, boolean inverse) {
 		int n = re.length;
 		if (n != im.length || n == 0 || (n & (n - 1)) != 0) {
 			throw new IllegalArgumentException("FFT needs two power-of-two arrays");

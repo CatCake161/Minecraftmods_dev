@@ -31,17 +31,32 @@ import java.util.concurrent.locks.ReentrantLock;
 final class CudaContext {
 	private static final String PTX_RESOURCE = "/assets/cinema/audio/fir_conv.ptx";
 	private static final String RT_PTX_RESOURCE = "/assets/cinema/audio/rt_trace.ptx";
+	private static final String SPECULAR_PTX_RESOURCE =
+		"/assets/cinema/audio/rt_specular.ptx";
+	private static final String ARD_PTX_RESOURCE =
+		"/assets/cinema/audio/ard_step.ptx";
 	private static final Object INIT_LOCK = new Object();
 	private static final ReentrantLock GPU_LOCK = new ReentrantLock();
 
-	private static CudaDriver driver;
-	private static PointerByReference context;
-	private static Pointer function;
+	/**
+	 * Published once by {@link #ensureInitialized()} and then read lock-free by
+	 * every CUDA caller, so the fields are volatile instead of relying on the
+	 * GPU lock for visibility.
+	 */
+	private static volatile CudaDriver driver;
+	private static volatile PointerByReference context;
+	private static volatile Pointer function;
 	private static boolean initialized;
-	private static boolean available;
-	private static Pointer rtFunction;
+	private static volatile boolean available;
+	private static volatile Pointer rtFunction;
 	private static boolean rtInitialized;
-	private static boolean rtAvailable;
+	private static volatile boolean rtAvailable;
+	private static volatile Pointer specularFunction;
+	private static boolean specularInitialized;
+	private static volatile boolean specularAvailable;
+	private static volatile Pointer ardFunction;
+	private static boolean ardInitialized;
+	private static volatile boolean ardAvailable;
 
 	/** CUDA Driver API used by this backend. */
 	interface CudaDriver extends Library {
@@ -152,6 +167,11 @@ final class CudaContext {
 				return rtAvailable;
 			}
 			rtInitialized = true;
+			// Module loading touches the shared primary context. Hold GPU_LOCK
+			// so it cannot overlap a FIR batch or trajectory pass running on
+			// another thread (CUDA driver calls on one context are serialized
+			// here, and cuModuleLoadData may relocate the context).
+			GPU_LOCK.lock();
 			try {
 				driver.cuCtxSetCurrent(context.getValue());
 				Memory ptx = loadPtx(RT_PTX_RESOURCE);
@@ -168,7 +188,11 @@ final class CudaContext {
 				CinemaLog.warn(CinemaLog.AUDIO,
 					"CUDA ray tracer unavailable: {}", t.toString());
 			} finally {
-				driver.cuCtxSetCurrent(null);
+				try {
+					driver.cuCtxSetCurrent(null);
+				} finally {
+					GPU_LOCK.unlock();
+				}
 			}
 			return rtAvailable;
 		}
@@ -176,6 +200,92 @@ final class CudaContext {
 
 	static Pointer rtFunction() {
 		return rtFunction;
+	}
+
+	/** Loads the specular image-source module into the shared context (once). */
+	static boolean ensureSpecularInitialized() {
+		synchronized (INIT_LOCK) {
+			if (!ensureInitialized()) {
+				return false;
+			}
+			if (specularInitialized) {
+				return specularAvailable;
+			}
+			specularInitialized = true;
+			GPU_LOCK.lock();
+			try {
+				driver.cuCtxSetCurrent(context.getValue());
+				Memory ptx = loadPtx(SPECULAR_PTX_RESOURCE);
+				PointerByReference module = new PointerByReference();
+				check(driver.cuModuleLoadData(module, ptx),
+					"cuModuleLoadData(specular)");
+				PointerByReference fn = new PointerByReference();
+				check(driver.cuModuleGetFunction(fn, module.getValue(),
+					"rt_specular"), "cuModuleGetFunction(specular)");
+				specularFunction = fn.getValue();
+				specularAvailable = true;
+				CinemaLog.info(CinemaLog.AUDIO,
+					"CUDA specular solver ready");
+			} catch (Throwable t) {
+				specularAvailable = false;
+				CinemaLog.warn(CinemaLog.AUDIO,
+					"CUDA specular solver unavailable: {}", t.toString());
+			} finally {
+				try {
+					driver.cuCtxSetCurrent(null);
+				} finally {
+					GPU_LOCK.unlock();
+				}
+			}
+			return specularAvailable;
+		}
+	}
+
+	static Pointer specularFunction() {
+		return specularFunction;
+	}
+
+	/** Loads the ARD modal-step module into the shared context (once). */
+	static boolean ensureArdInitialized() {
+		synchronized (INIT_LOCK) {
+			if (!ensureInitialized()) {
+				return false;
+			}
+			if (ardInitialized) {
+				return ardAvailable;
+			}
+			ardInitialized = true;
+			GPU_LOCK.lock();
+			try {
+				driver.cuCtxSetCurrent(context.getValue());
+				Memory ptx = loadPtx(ARD_PTX_RESOURCE);
+				PointerByReference module = new PointerByReference();
+				check(driver.cuModuleLoadData(module, ptx),
+					"cuModuleLoadData(ard)");
+				PointerByReference fn = new PointerByReference();
+				check(driver.cuModuleGetFunction(fn, module.getValue(),
+					"ardStep"), "cuModuleGetFunction(ard)");
+				ardFunction = fn.getValue();
+				ardAvailable = true;
+				CinemaLog.info(CinemaLog.AUDIO,
+					"CUDA ARD solver ready");
+			} catch (Throwable t) {
+				ardAvailable = false;
+				CinemaLog.warn(CinemaLog.AUDIO,
+					"CUDA ARD solver unavailable: {}", t.toString());
+			} finally {
+				try {
+					driver.cuCtxSetCurrent(null);
+				} finally {
+					GPU_LOCK.unlock();
+				}
+			}
+			return ardAvailable;
+		}
+	}
+
+	static Pointer ardFunction() {
+		return ardFunction;
 	}
 
 	static CudaDriver driver() {

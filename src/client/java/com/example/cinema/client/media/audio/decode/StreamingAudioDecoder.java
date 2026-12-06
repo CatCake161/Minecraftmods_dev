@@ -46,7 +46,10 @@ public final class StreamingAudioDecoder implements AutoCloseable {
 	public boolean decode(Path file, ChunkSink sink) throws Exception {
 		int sourceChannels = sourceChannels(file);
 		boolean upmix = sourceChannels == 2;
-		int chunkFrames = SAMPLE_RATE / 2;
+		// Keep chunks a whole number of 2048-frame engine blocks. The RIR direct
+		// path needs this for its zero-latency whole-block API; the legacy path
+		// is block-size agnostic.
+		int chunkFrames = 24_576; // 12 * 2048 frames
 		int chunkBytes = chunkFrames * sourceChannels * Float.BYTES;
 		byte[] bytes = new byte[chunkBytes];
 		StereoUpmixer upmixer = upmix ? new StereoUpmixer() : null;

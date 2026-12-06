@@ -364,9 +364,9 @@ duration, volume, muted, missing, CinemaPlayer player
 - 角色分配只显示合法项：中置仅 `FC`，低音炮仅 `LFE`，落地式/书架式仅 `NONE/FL/FR/BL/BR`。
 - 单只/全部测试音（后续）。
 - 每声道电平已实现；距离/延迟、LFE 分频、聆听模式（5.1 直通/立体声下混/上混）后续。
-- 房间声学/混响不进入接收器 GUI；`lateReverb`/`lateFloorDb` 等继续在 Mod Menu（A4 已取消）。
+- 房间声学/混响不进入接收器 GUI；`lateReverb` 等继续在 Mod Menu（A4 已取消）。
 - 无物理扬声器时明确显示“无物理扬声器”，不再创建虚拟 5.1。
-- 房间声学/早期反射/晚期混响的计算、限制与分阶段见 [AUDIO-ACOUSTICS.md](AUDIO-ACOUSTICS.md)；扬声器指向性计划使用 Spinorama 实测 H/V SPL。Speakers/Sound 页只放设备、电平、校准和诊断，不在这里做 DSP 细节，也不放声学开关。
+- 房间声学/早期反射/晚期混响的计算、限制与分阶段见 [AUDIO-ACOUSTICS.md](reference/AUDIO-ACOUSTICS.md)；扬声器指向性计划使用 Spinorama 实测 H/V SPL。Speakers/Sound 页只放设备、电平、校准和诊断，不在这里做 DSP 细节，也不放声学开关。
 
 ### 10.5 信号/诊断页
 
@@ -395,7 +395,7 @@ duration, volume, muted, missing, CinemaPlayer player
 - 屏幕配对/屏幕几何（投影仪管理）。
 - 绝对路径、系统文件浏览器。
 - 与扬声器 GUI 角色选择重复的“下一角色”按钮；角色在扬声器 GUI 内分配，不再用右键循环。
-- 声学总开关、房间预设、反射阶数/floor、重扫、early/late gain、limiter 设置。A4 接收器声学集成已取消（2026-11-21）；这些继续留在 Mod Menu。接收器 GUI 只显示 limiter 的只读状态。
+- 声学总开关、房间预设、反射阶数、重扫、early/late gain、limiter 设置。A4 接收器声学集成已取消（2026-11-21）；这些继续留在 Mod Menu。接收器 GUI 只显示 limiter 的只读状态。
 
 ### 10.8 实现约束
 

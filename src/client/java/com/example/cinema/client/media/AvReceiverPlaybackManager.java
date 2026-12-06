@@ -65,6 +65,11 @@ public final class AvReceiverPlaybackManager {
 		return receiverPos == null ? null : playbacks.get(receiverPos);
 	}
 
+	/** Immutable snapshot of the currently tracked receiver proxies. */
+	public static List<AvReceiverPlayback> playbacks() {
+		return List.copyOf(playbacks.values());
+	}
+
 	public static boolean sourceDebugEnabled() {
 		return sourceDebugEnabled;
 	}
