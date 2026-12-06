@@ -358,7 +358,8 @@ public record AcousticRoom(boolean valid, String fallbackReason,
 	 * fallback when the fill is unavailable or found no solid faces.
 	 */
 	public List<AcousticSurface> reflectionSurfaces() {
-		if (fill != null && !fill.reflectionSurfaces().isEmpty()) {
+		if (fill != null && fill.complete()
+			&& !fill.reflectionSurfaces().isEmpty()) {
 			return fill.reflectionSurfaces();
 		}
 		return surfaces;

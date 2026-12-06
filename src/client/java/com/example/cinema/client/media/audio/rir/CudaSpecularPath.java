@@ -60,7 +60,7 @@ public final class CudaSpecularPath implements AutoCloseable {
 		}
 		List<CudaSpecularSolver.Plane> planes = new ArrayList<>(surfaces.size());
 		for (AcousticSurface surface : surfaces) {
-			if (surface == null) {
+			if (surface == null || surface.samples() <= 0) {
 				continue;
 			}
 			int material = materialIndex(grid, surface);

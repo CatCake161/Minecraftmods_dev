@@ -1358,7 +1358,8 @@ public final class AvReceiverPlayback {
 		double humidityPercent = config.airHumidityPercent();
 		double pressureKpa = AirAbsorption.REFERENCE_PRESSURE_KPA;
 		List<LateReflectionBus.Tap> gpuSpecular = List.of();
-		if (rtGrid != null && CudaSpecularPath.available()) {
+		if (rtGrid != null && room != null && room.valid()
+			&& CudaSpecularPath.available()) {
 			List<CudaSpecularSolver.Speaker> gpuSpeakers =
 				new ArrayList<>(physicalSpeakerWorldPositions.length);
 			for (int i = 0; i < physicalSpeakerWorldPositions.length; i++) {
