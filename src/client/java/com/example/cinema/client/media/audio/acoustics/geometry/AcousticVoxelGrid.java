@@ -79,6 +79,80 @@ public final class AcousticVoxelGrid {
 		return index < 0 ? -1 : materialId[index];
 	}
 
+	/**
+	 * Returns a copy in which air not connected to {@code start} is treated as
+	 * solid. The RT grid is built from a bounding box plus margin; without this
+	 * mask, rays can escape through a doorway into a neighbouring room and
+	 * report walls that are not part of the detected room.
+	 */
+	public AcousticVoxelGrid connectedAirOnly(int startX, int startY,
+											  int startZ) {
+		int start = cellIndex(startX, startY, startZ);
+		if (start < 0 || solid[start] != 0) {
+			return this;
+		}
+		byte[] nextSolid = solid.clone();
+		boolean[] visited = new boolean[nextSolid.length];
+		int[] queue = new int[nextSolid.length];
+		int head = 0;
+		int tail = 0;
+		queue[tail++] = start;
+		visited[start] = true;
+		int[] offsets = {-1, 1};
+		while (head < tail) {
+			int index = queue[head++];
+			int x = index % sizeX;
+			int yz = index / sizeX;
+			int y = yz % sizeY;
+			int z = yz / sizeY;
+			for (int dx : offsets) {
+				int nx = x + dx;
+				int next = cellIndex(nx, y, z);
+				if (next >= 0 && nextSolid[next] == 0 && !visited[next]) {
+					visited[next] = true;
+					queue[tail++] = next;
+				}
+			}
+			for (int dy : offsets) {
+				int ny = y + dy;
+				int next = cellIndex(x, ny, z);
+				if (next >= 0 && nextSolid[next] == 0 && !visited[next]) {
+					visited[next] = true;
+					queue[tail++] = next;
+				}
+			}
+			for (int dz : offsets) {
+				int nz = z + dz;
+				int next = cellIndex(x, y, nz);
+				if (next >= 0 && nextSolid[next] == 0 && !visited[next]) {
+					visited[next] = true;
+					queue[tail++] = next;
+				}
+			}
+		}
+		float[] nextReflect = reflect.clone();
+		float[] nextScatter = scatter.clone();
+		float[] nextHigh = high.clone();
+		int[] nextMaterial = materialId.clone();
+		boolean changed = false;
+		for (int i = 0; i < nextSolid.length; i++) {
+			if (nextSolid[i] == 0 && !visited[i]) {
+				nextSolid[i] = 1;
+				nextReflect[i] = 1.0f;
+				nextScatter[i] = 0.0f;
+				nextHigh[i] = 0.0f;
+				nextMaterial[i] = -1;
+				changed = true;
+			}
+		}
+		if (!changed) {
+			return this;
+		}
+		return new AcousticVoxelGrid(sizeX, sizeY, sizeZ, originX, originY,
+			originZ, nextSolid, nextReflect, nextScatter, nextHigh,
+			nextMaterial, materials);
+	}
+
 	/** Builds a grid from precomputed arrays (tests and synthetic rooms). */
 	public static AcousticVoxelGrid of(byte[] solid, float[] reflect,
 									   float[] scatter, float[] high,

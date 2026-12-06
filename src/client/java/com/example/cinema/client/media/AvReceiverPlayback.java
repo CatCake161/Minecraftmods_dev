@@ -3240,8 +3240,12 @@ public final class AvReceiverPlayback {
 				receiverPos.toShortString(), cells);
 			return null;
 		}
-		return AcousticVoxelGrid.from(level, bounds[0], bounds[1], bounds[2],
-			bounds[3], bounds[4], bounds[5]);
+		AcousticVoxelGrid grid = AcousticVoxelGrid.from(level, bounds[0],
+			bounds[1], bounds[2], bounds[3], bounds[4], bounds[5]);
+		int startX = (int) Math.floor(listener.x - grid.originX);
+		int startY = (int) Math.floor(listener.y - grid.originY);
+		int startZ = (int) Math.floor(listener.z - grid.originZ);
+		return grid.connectedAirOnly(startX, startY, startZ);
 	}
 
 	/**

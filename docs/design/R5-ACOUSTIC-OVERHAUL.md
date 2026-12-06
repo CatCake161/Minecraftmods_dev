@@ -91,6 +91,21 @@ Known limits at this checkpoint:
 
 ## 4. CUDA RT room detection
 
+Landed 2026-12-06:
+- `AcousticVoxelGrid.connectedAirOnly(listener)` seals air outside the
+  listener-connected region as solid before RT/specular upload. This stops
+  rays from entering adjacent rooms through doorways inside the RT margin.
+- `AcousticRoom.acousticMin/Max` are the union of the ray box and fill, so a
+  fill that stops at furniture no longer shrinks the modal/RT bounds.
+- RT grid material lookup now uses the same voxel indexing everywhere.
+
+Remaining:
+- the large-grid fallback currently drops the room box; it should instead
+  clamp around the listener while retaining the nearest walls;
+- source/speaker changes and material updates need explicit grid
+  invalidation tests;
+- taps should be capped and sorted before publishing.
+
 - Separate the ray box, connected-air fill, and RT voxel grid explicitly.
 - Never let a fill that stops at furniture shrink the modal box.
 - RT bounds must include listener, all active speakers, and the acoustic
@@ -144,3 +159,4 @@ and RT NEE, A/B switch propagation, tap caps, wall validation, stale docs.
 | 2026-12-06 | pending | GPU multibox | 2-box vs single-box `corr=0.951` at 4 kHz test rate |
 | 2026-12-06 | pending | specular P0 | opt-in gate, CPU order-1 restored, voxel material index, full path length, speaker fingerprint |
 | 2026-12-06 | pending | directivity | fixed horizontal sign, added right/left regression test |
+| 2026-12-06 | pending | RT grid | seals air outside listener-connected region before tracing |
