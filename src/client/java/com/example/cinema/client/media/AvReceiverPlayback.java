@@ -3431,6 +3431,7 @@ public final class AvReceiverPlayback {
 					&& bin.speakerDelaySeconds() > 0.0
 					? bin.speakerDelaySeconds() : bin.delaySeconds();
 				String key = "rt:" + channel + ":"
+					+ (bin.speaker() >= 0 ? bin.speaker() : -1) + ":"
 					+ Math.round(tapDelay * 1_000.0) + ":"
 					+ Math.round(local[0] * 20.0) + ":"
 					+ Math.round(local[1] * 20.0) + ":"

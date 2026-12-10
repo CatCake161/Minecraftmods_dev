@@ -131,6 +131,36 @@ class RtLateFieldBinsTest {
 	}
 
 	@Test
+	void equalEnergySpeakersInSameBinKeepTheirOwnDelays() {
+		RtLateFieldBins bins = new RtLateFieldBins();
+		// Same channel, same 10 ms delay bin, same direction bin: two physical
+		// speakers with equal power must both survive the top-K vote.
+		assertTrue(bins.add(CHANNEL, 0.020, 1.0f, 0.0f, 0.0f, 0.5f, HIGH,
+			ORDER, MATERIAL, 1.0, null, 0, 0.020, 4.0));
+		assertTrue(bins.add(CHANNEL, 0.029, 1.0f, 0.0f, 0.0f, 0.5f, HIGH,
+			ORDER, MATERIAL, 1.0, null, 1, 0.029, 5.0));
+		bins.finishPass();
+		List<RtLateFieldBins.BinTap> taps = bins.taps(0.0);
+		assertEquals(2, taps.size(),
+			"both speakers must publish their own late tap");
+		RtLateFieldBins.BinTap first = null;
+		RtLateFieldBins.BinTap second = null;
+		for (RtLateFieldBins.BinTap tap : taps) {
+			if (tap.speaker() == 0) {
+				first = tap;
+			} else if (tap.speaker() == 1) {
+				second = tap;
+			}
+		}
+		assertTrue(first != null && second != null,
+			"both physical speaker ids must be present");
+		assertEquals(0.5, first.gain(), 1.0e-6);
+		assertEquals(0.5, second.gain(), 1.0e-6);
+		assertEquals(0.020, first.speakerDelaySeconds(), 1.0e-6);
+		assertEquals(0.029, second.speakerDelaySeconds(), 1.0e-6);
+	}
+
+	@Test
 	void binCapacityCoversTheLateBusWindow() {
 		assertEquals(6, RtLateFieldBins.CHANNELS);
 		assertEquals(256, RtLateFieldBins.DELAY_BINS);
@@ -138,11 +168,11 @@ class RtLateFieldBinsTest {
 		assertEquals(24 * 24, RtLateFieldBins.DIR_BINS);
 		assertEquals(6 * 256 * 576, RtLateFieldBins.BIN_COUNT);
 		assertEquals(2.56, RtLateFieldBins.MAX_DELAY_SECONDS, 1.0e-12);
-		assertEquals(60, RtLateFieldBins.BIN_BYTES);
+		assertEquals(72, RtLateFieldBins.BIN_BYTES);
 		assertEquals((long) RtLateFieldBins.BIN_COUNT
 			* RtLateFieldBins.BIN_BYTES, RtLateFieldBins.BIN_MEMORY_BYTES);
-		assertTrue(RtLateFieldBins.BIN_MEMORY_BYTES <= 56L * 1024 * 1024,
-			"always-on bin arrays must stay under 56 MiB");
+		assertTrue(RtLateFieldBins.BIN_MEMORY_BYTES <= 64L * 1024 * 1024,
+			"always-on bin arrays must stay under 64 MiB");
 		assertTrue(RtLateFieldBins.BAND_MEMORY_BYTES <= 36L * 1024 * 1024,
 			"the lazy eight-band accumulator must stay under 36 MiB");
 		double grid32MiB = 6.0 * 256.0 * 1024.0 * RtLateFieldBins.BIN_BYTES

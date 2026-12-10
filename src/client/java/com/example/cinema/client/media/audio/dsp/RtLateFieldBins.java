@@ -26,16 +26,15 @@ import com.example.cinema.client.media.audio.acoustics.room.AcousticMaterial;
  * <p>Each bin keeps the energy sum, plus energy-weighted sums of delay,
  * direction, high-band coefficient and order, so the published tap is the
  * energy centroid of everything that landed in the bin instead of an arbitrary
- * representative hit. A separate strongest-hit vote keeps the physical speaker
- * and its exact path delay, so a late tap is not forced back onto the 5.1
- * channel centroid.
+ * representative hit. Two top-K speaker slots keep the physical speaker and
+ * its own path delay, so equal-energy speakers in the same bin both publish.
  *
- * <p>Limitation: one bin keeps one dominant speaker, not every speaker that
- * contributed. If several equal-energy speakers land in the same delay and
- * direction bin, only the strongest survives the bin vote. The order-1/2 early
- * field is exact per speaker; this vote is the bounded-memory approximation
- * used for the late field (expanding the bins by the physical-speaker count
- * would multiply the always-on accumulator far beyond its memory budget).
+ * <p>Limitation: the late field keeps the two strongest speakers per bin, not
+ * every speaker that contributed. If more than two speakers land in the same
+ * delay and direction bin, the weakest slot is evicted. The order-1/2 early
+ * field is exact per speaker; this top-K vote is the bounded-memory
+ * approximation used for the late field (a full speaker dimension would
+ * multiply the always-on accumulator far beyond its memory budget).
  *
  * <p>Energy normalization is an unbiased pass average: a bin that saw energy
  * {@code E} over {@code P} accumulated passes publishes an amplitude
@@ -59,15 +58,24 @@ public final class RtLateFieldBins {
 	/** {@value} octahedral cells over the sphere (~4.8 degrees across). */
 	public static final int DIR_BINS = DIR_GRID * DIR_GRID;
 	public static final int BIN_COUNT = CHANNELS * DELAY_BINS * DIR_BINS;
+	/**
+	 * Per-bin speaker slots. Two equal-energy speakers in the same delay and
+	 * direction bin both survive with their own delay; further speakers fall
+	 * back to the strongest two. This is a bounded top-K accumulator, not a
+	 * full speaker dimension (which would multiply the always-on memory).
+	 */
+	public static final int SPEAKERS_PER_BIN = 2;
 	/** Longest delay a bin can hold, in seconds. */
 	public static final double MAX_DELAY_SECONDS = DELAY_BINS * DELAY_BIN_SECONDS;
 	/**
-	 * Heap bytes one bin costs: {@code energy} is a double, the eleven other
-	 * per-bin floats (delay, three direction sums, high, order, material peak,
-	 * speaker peak/delay/hit distance) plus two ints (material, speaker).
+	 * Heap bytes one bin costs: {@code energy} is a double; nine per-bin
+	 * floats (delay, three direction sums, high, scatter, order, material
+	 * peak, hit distance) plus one int (material), and two speaker slots of
+	 * {@code int speaker + float energy + float delay}.
 	 */
-	public static final int BIN_BYTES = Double.BYTES + 11 * Float.BYTES
-		+ 2 * Integer.BYTES;
+	public static final int BIN_BYTES = Double.BYTES + 9 * Float.BYTES
+		+ Integer.BYTES
+		+ SPEAKERS_PER_BIN * (Integer.BYTES + 2 * Float.BYTES);
 	/** Total heap footprint of the always-on bin arrays, in bytes. */
 	public static final long BIN_MEMORY_BYTES = (long) BIN_COUNT * BIN_BYTES;
 	/**
@@ -118,11 +126,16 @@ public final class RtLateFieldBins {
 	/** Material of the strongest single hit; the bin's material vote. */
 	private final int[] material = new int[BIN_COUNT];
 	private final float[] materialPeak = new float[BIN_COUNT];
-	/** Strongest speaker vote plus its exact path length and hit distance. */
-	private final int[] speaker = new int[BIN_COUNT];
-	private final float[] speakerPeak = new float[BIN_COUNT];
-	private final float[] speakerDelay = new float[BIN_COUNT];
-	private final float[] hitDistance = new float[BIN_COUNT];
+	/** Energy-weighted hit distance, for the per-slot directivity point. */
+	private final float[] distanceSum = new float[BIN_COUNT];
+	/**
+	 * Top-K speaker slots per bin. {@code slotSpeaker} is -1 for an empty slot;
+	 * {@code slotEnergy} is the speaker's power sum and {@code slotDelaySum} its
+	 * power-weighted delay sum.
+	 */
+	private final int[] slotSpeaker = new int[BIN_COUNT * SPEAKERS_PER_BIN];
+	private final float[] slotEnergy = new float[BIN_COUNT * SPEAKERS_PER_BIN];
+	private final float[] slotDelaySum = new float[BIN_COUNT * SPEAKERS_PER_BIN];
 	/**
 	 * Energy-weighted six-band sums and their power weight, allocated on the
 	 * first banded hit. {@code bands[k * BIN_COUNT + index]}.
@@ -133,7 +146,7 @@ public final class RtLateFieldBins {
 
 	public RtLateFieldBins() {
 		Arrays.fill(material, -1);
-		Arrays.fill(speaker, -1);
+		Arrays.fill(slotSpeaker, -1);
 	}
 
 	/** Clears every bin and the pass count. */
@@ -148,10 +161,10 @@ public final class RtLateFieldBins {
 		Arrays.fill(orderSum, 0.0f);
 		Arrays.fill(material, -1);
 		Arrays.fill(materialPeak, 0.0f);
-		Arrays.fill(speaker, -1);
-		Arrays.fill(speakerPeak, 0.0f);
-		Arrays.fill(speakerDelay, 0.0f);
-		Arrays.fill(hitDistance, 0.0f);
+		Arrays.fill(distanceSum, 0.0f);
+		Arrays.fill(slotSpeaker, -1);
+		Arrays.fill(slotEnergy, 0.0f);
+		Arrays.fill(slotDelaySum, 0.0f);
 		if (bandSum != null) {
 			Arrays.fill(bandSum, 0.0f);
 		}
@@ -253,12 +266,11 @@ public final class RtLateFieldBins {
 			materialPeak[index] = (float) power;
 			material[index] = materialIndex;
 		}
-		if (speakerIndex >= 0 && power > speakerPeak[index]) {
-			speakerPeak[index] = (float) power;
-			speaker[index] = speakerIndex;
-			speakerDelay[index] = (float) Math.max(0.0,
-				speakerDelaySeconds);
-			hitDistance[index] = (float) Math.max(0.0, hitDistanceBlocks);
+		distanceSum[index] += (float) (power * Math.max(0.0,
+			hitDistanceBlocks));
+		if (speakerIndex >= 0) {
+			addSpeakerSlot(index, speakerIndex, (float) power,
+				(float) speakerDelaySeconds);
 		}
 		if (bands != null && bands.length >= HighFrequencyBands.COUNT) {
 			if (bandSum == null) {
@@ -276,6 +288,42 @@ public final class RtLateFieldBins {
 			bandPower[index] += (float) power;
 		}
 		return true;
+	}
+
+	/**
+	 * Adds one hit power to the bin's top-K speaker slots. A slot is reused by
+	 * speaker id; otherwise the first empty slot is taken, and only when both
+	 * slots are occupied does a stronger hit evict the weaker slot. Equal
+	 * energy speakers therefore both survive with their own delay sums.
+	 */
+	private void addSpeakerSlot(int bin, int speakerIndex, float power,
+								float delaySeconds) {
+		int base = bin * SPEAKERS_PER_BIN;
+		int empty = -1;
+		int weakest = 0;
+		float weakestEnergy = Float.POSITIVE_INFINITY;
+		for (int slot = 0; slot < SPEAKERS_PER_BIN; slot++) {
+			int current = slotSpeaker[base + slot];
+			if (current == speakerIndex) {
+				slotEnergy[base + slot] += power;
+				slotDelaySum[base + slot] += power * delaySeconds;
+				return;
+			}
+			if (current < 0 && empty < 0) {
+				empty = slot;
+			}
+			if (slotEnergy[base + slot] < weakestEnergy) {
+				weakestEnergy = slotEnergy[base + slot];
+				weakest = slot;
+			}
+		}
+		int target = empty >= 0 ? empty : weakest;
+		if (empty < 0 && power <= weakestEnergy) {
+			return;
+		}
+		slotSpeaker[base + target] = speakerIndex;
+		slotEnergy[base + target] = power;
+		slotDelaySum[base + target] = power * delaySeconds;
 	}
 
 	/**
@@ -371,19 +419,47 @@ public final class RtLateFieldBins {
 								temperatureC, humidityPercent, pressureKpa);
 						}
 					}
-					taps.add(new BinTap(channel,
-						Math.max(0.0, Math.min(MAX_DELAY_SECONDS, delay)),
-						gain,
-						new float[]{(float) (cx / length),
-							(float) (cy / length), (float) (cz / length)},
-						Math.max(0.0, Math.min(1.0, high)),
-						material[index],
-						Math.max(0.0, Math.min(1.0, scatter)),
-						Math.max(0, Math.min(5, order)), bands,
-						speaker[index],
-						Math.max(0.0, Math.min(MAX_DELAY_SECONDS,
-							speakerDelay[index])),
-						Math.max(0.0, hitDistance[index])));
+					double hitDistanceMeters = binEnergy > 0.0
+						? distanceSum[index] / binEnergy : 0.0;
+					float[] direction = new float[]{(float) (cx / length),
+						(float) (cy / length), (float) (cz / length)};
+					int base = index * SPEAKERS_PER_BIN;
+					boolean slotPublished = false;
+					for (int slot = 0; slot < SPEAKERS_PER_BIN; slot++) {
+						int slotId = slotSpeaker[base + slot];
+						double slotPower = slotEnergy[base + slot];
+						if (slotId < 0 || !(slotPower > 0.0)) {
+							continue;
+						}
+						double slotGain = Math.sqrt(slotPower / passes);
+						if (!(slotGain > floor)) {
+							continue;
+						}
+						double slotDelaySeconds = slotDelaySum[base + slot] / slotPower;
+						taps.add(new BinTap(channel,
+							Math.max(0.0, Math.min(MAX_DELAY_SECONDS,
+								slotDelaySeconds)),
+							slotGain, direction.clone(),
+							Math.max(0.0, Math.min(1.0, high)),
+							material[index],
+							Math.max(0.0, Math.min(1.0, scatter)),
+							Math.max(0, Math.min(5, order)), bands, slotId,
+							Math.max(0.0, Math.min(MAX_DELAY_SECONDS,
+								slotDelaySeconds)),
+							Math.max(0.0, hitDistanceMeters)));
+						slotPublished = true;
+					}
+					if (!slotPublished) {
+						taps.add(new BinTap(channel,
+							Math.max(0.0, Math.min(MAX_DELAY_SECONDS, delay)),
+							gain, direction,
+							Math.max(0.0, Math.min(1.0, high)),
+							material[index],
+							Math.max(0.0, Math.min(1.0, scatter)),
+							Math.max(0, Math.min(5, order)), bands, -1,
+							Math.max(0.0, Math.min(MAX_DELAY_SECONDS, delay)),
+							Math.max(0.0, hitDistanceMeters)));
+					}
 				}
 			}
 		}
