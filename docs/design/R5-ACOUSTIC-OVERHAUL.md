@@ -190,3 +190,4 @@ RT tap density. These change acoustic defaults and need A/B sign-off.
 | 2026-12-06 | pending | late reverb | removed duplicate RT-tap bake; empty bake no longer marks the matrix ready |
 | 2026-12-06 | pending | RT state | GPU specular now publishes the mirror-state transition so RT accumulation can restart; disabled with late reverb off |
 | 2026-12-10 | `bd8d727` | review fixes | sealed cells absorb (not perfect mirrors); kernel emits speaker index; GPU specular uses per-speaker timing/key; RT failure latch preserved; shared-memory precheck; availability check no longer creates/closes a solver |
+| 2026-12-10 | `78e43a9` | review test | multibox rejects a plan above the device interface shared-memory budget |
