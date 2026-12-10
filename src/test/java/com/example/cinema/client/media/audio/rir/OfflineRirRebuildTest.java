@@ -60,7 +60,7 @@ class OfflineRirRebuildTest {
 					outputChannels, 0.12);
 			LegacyTapBaker.BakedMatrix tail = LateRirComposer.compose(
 				diffuseMatrix, new LateRirComposer.Parameters(sampleRate,
-					frames, 0.0, 0.02, 7_000.0, 0x5EEDL, profile));
+					frames, 0.05, 0.05, 7_000.0, 0x5EEDL, profile));
 			post = pre.plus(tail);
 		}
 		Path preFile = directory.resolve("offline-pre.wav");
@@ -180,7 +180,7 @@ class OfflineRirRebuildTest {
 			diffuse, sampleRate, frames, outputChannels, 0.12);
 		LegacyTapBaker.BakedMatrix tail = LateRirComposer.compose(
 			diffuseMatrix, new LateRirComposer.Parameters(sampleRate,
-				frames, 0.0, 0.02, 7_000.0, 0x5EEDL, profile));
+				frames, 0.05, 0.05, 7_000.0, 0x5EEDL, profile));
 		return FastLateTapBaker.bake(discrete, sampleRate, frames,
 			outputChannels, 0.12).plus(tail);
 	}

@@ -45,6 +45,8 @@ public final class CudaSpecularSolver implements AutoCloseable {
 	public static final int MAX_SEQUENCE_LIMIT = 2_097_152;
 	public static final int MIN_ORDER = 1;
 	public static final int MAX_ORDER = 3;
+	/** Bound on device/host output arrays; 64 speakers at 1M sequences is huge. */
+	public static final int MAX_OUTPUT_TAPS = 262_144;
 	public static final float DEFAULT_MAX_DELAY_SECONDS = 0.300f;
 	/** Gain upper-bound prune; well below anything the late bus can use. */
 	public static final float DEFAULT_MIN_GAIN = 1.0e-5f;
@@ -313,6 +315,18 @@ public final class CudaSpecularSolver implements AutoCloseable {
 			directDelaySeconds = 0.0f;
 		}
 		long capacity = (long) sequences * speakerCount;
+		boolean outputCapped = capacity > MAX_OUTPUT_TAPS;
+		capacity = Math.min(capacity, MAX_OUTPUT_TAPS);
+		if (outputCapped) {
+			truncated = true;
+			String message = "specular output cap " + MAX_OUTPUT_TAPS
+				+ " taps";
+			if (truncationWarning == null) {
+				truncationWarning = message;
+			} else if (!truncationWarning.contains(message)) {
+				truncationWarning += "; " + message;
+			}
+		}
 		if (capacity > Integer.MAX_VALUE) {
 			return null;
 		}

@@ -254,8 +254,9 @@ public final class LateRirPath implements AutoCloseable {
 					LegacyTapBaker.BakedMatrix tail =
 						LateRirComposer.compose(diffuseMatrix,
 							new LateRirComposer.Parameters(sampleRate,
-								frames, 0.0, 0.02, TAIL_LOWPASS_HZ,
-								TAIL_SEED, next.tailProfile));
+								frames, ONSET_SECONDS, FADE_SECONDS,
+								TAIL_LOWPASS_HZ, TAIL_SEED,
+								next.tailProfile));
 					combined = combined.plus(tail);
 				}
 				pending = convolver.prepare(combined);

@@ -138,7 +138,7 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	 */
 	private static final int WET_SOURCES = LateReflectionBus.MAX_OUTPUT_CHANNELS;
 	public static final int MAX_WET_SOURCES = WET_SOURCES;
-	public static final double LATE_RIR_FRAMES_SECONDS = 1.50;
+	public static final double LATE_RIR_FRAMES_SECONDS = 2.50;
 	/**
 	 * Hard per-engine OpenAL source budget. Real speaker sources are reserved
 	 * first, the wet point pool is part of the reservation, and the remainder
@@ -371,6 +371,7 @@ public final class CinemaAudioEngine implements AutoCloseable {
 		new float[MAX_DIRECT_SOURCES][BLOCK_FRAMES];
 	private final float[] appliedGains = new float[MAX_DIRECT_SOURCES];
 	private final float[] renderedChannelGains = defaultMaxGains();
+	private final float[] renderedDistanceGains = defaultMaxGains();
 	private final float[] renderedLateSendGains = defaultMaxGains();
 	private final float[] renderedOcclusionGains = defaultMaxGains();
 	private int appliedLayoutVersion = -1;
@@ -2096,6 +2097,7 @@ public final class CinemaAudioEngine implements AutoCloseable {
 				sourceGain = 0.0f;
 			}
 			renderedChannelGains[i] = sourceGain;
+			renderedDistanceGains[i] = (float) distanceGain;
 			directTargets[i] = fixedGain * sourceGain;
 			if (!Float.isFinite(directTargets[i])) {
 				directTargets[i] = 0.0f;
@@ -2605,8 +2607,11 @@ public final class CinemaAudioEngine implements AutoCloseable {
 				float[] output = rirDirect ? rirDirectOutput[source]
 					: directOutputScratch[source];
 				System.arraycopy(directHigh[source], 0, output, 0, frames);
+				float distanceCancel = 1.0f / Math.max(1.0e-6f,
+					renderedDistanceGains[source]);
 				for (int i = 0; i < frames; i++) {
-					output[i] += lowFiltered[source][i] * lowGain;
+					output[i] += lowFiltered[source][i] * lowGain
+						* distanceCancel;
 				}
 			}
 		}

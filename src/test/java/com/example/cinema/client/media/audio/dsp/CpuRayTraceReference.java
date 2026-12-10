@@ -242,21 +242,18 @@ final class CpuRayTraceReference {
 				float hz = pz + dz * hitT;
 				int out = i * bounces + b;
 				float delay = travelled * metersPerBlock / SPEED_OF_SOUND;
-				// VBAP direction is the listener -> first hit vector, shared
-				// by every record of this ray.
-				if (b == 0) {
-					float wx = hx + ox - lx;
-					float wy = hy + oy - ly;
-					float wz = hz + oz - lz;
-					float length = (float) Math.sqrt(wx * wx + wy * wy
-						+ wz * wz);
-					if (length < 1.0e-6f) {
-						length = 1.0e-6f;
-					}
-					dDirX = wx / length;
-					dDirY = wy / length;
-					dDirZ = wz / length;
+				// VBAP direction is the listener -> current (last) reflection
+				// point; this is the per-bounce spatial image.
+				float wx = hx + ox - lx;
+				float wy = hy + oy - ly;
+				float wz = hz + oz - lz;
+				float length = (float) Math.sqrt(wx * wx + wy * wy + wz * wz);
+				if (length < 1.0e-6f) {
+					length = 1.0e-6f;
 				}
+				dDirX = wx / length;
+				dDirY = wy / length;
+				dDirZ = wz / length;
 				// Average the high-band coefficient over the whole path.
 				highSum += high[cell];
 				float highOut = highSum / (float) (b + 1);

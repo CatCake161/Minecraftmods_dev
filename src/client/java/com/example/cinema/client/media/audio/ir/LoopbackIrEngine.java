@@ -176,10 +176,11 @@ public final class LoopbackIrEngine {
 		float[][] discard = new float[count][totalFrames];
 		crossover.split(signals, totalFrames, lowPass, discard);
 		for (int i = 0; i < count; i++) {
-			double distance = Math.max(AirAbsorption.REFERENCE_DISTANCE_METERS,
-				AcousticScale.blocksToMeters(radius(snapshot.positions()[i])));
+			// The low RIR already contains source-to-receiver propagation.
+			// The live engine cancels the direct-path distance gain before
+			// adding this buffer; the calibration reference must do the same.
 			float gain = (float) (gainAt(snapshot.gains(), i, 1.0f)
-				* gainAt(snapshot.occlusionGains(), i, 1.0f) / distance
+				* gainAt(snapshot.occlusionGains(), i, 1.0f)
 				* CinemaAudioEngine.OUTPUT_BASE_GAIN);
 			for (int n = 0; n < totalFrames; n++) {
 				mono[n] += lowPass[i][n] * gain;

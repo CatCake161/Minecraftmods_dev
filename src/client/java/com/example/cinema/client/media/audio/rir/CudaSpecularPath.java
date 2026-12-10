@@ -22,6 +22,7 @@ import java.util.List;
  * a plane material so the material PEQ and damping match the room.
  */
 public final class CudaSpecularPath implements AutoCloseable {
+	private static final int MAX_PATH_TAPS = 8_192;
 	private CudaSpecularSolver solver;
 
 	/** True when the opt-in switch is on and the CUDA path is usable. */
@@ -78,9 +79,16 @@ public final class CudaSpecularPath implements AutoCloseable {
 		if (result == null || result.taps().isEmpty()) {
 			return List.of();
 		}
+		List<CudaSpecularSolver.Tap> sourceTaps =
+			new ArrayList<>(result.taps());
+		sourceTaps.sort(java.util.Comparator.comparingDouble(
+			CudaSpecularSolver.Tap::gain).reversed());
+		if (sourceTaps.size() > MAX_PATH_TAPS) {
+			sourceTaps = sourceTaps.subList(0, MAX_PATH_TAPS);
+		}
 		List<LateReflectionBus.Tap> taps =
-			new ArrayList<>(result.taps().size());
-		for (CudaSpecularSolver.Tap tap : result.taps()) {
+			new ArrayList<>(sourceTaps.size());
+		for (CudaSpecularSolver.Tap tap : sourceTaps) {
 			AcousticMaterial material = materialOf(solver, planes, grid,
 				tap.sequence());
 			MaterialReflectionFilter filter = MaterialReflectionFilter.of(

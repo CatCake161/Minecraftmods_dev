@@ -256,9 +256,9 @@ extern "C" __global__ void rt_trace(
 	} else {
 		ampNorm = sqrtf((4.0f * PI_F) / (float)rayCount);
 	}
-	// Arrival direction for VBAP is the listener -> first hit vector, shared by
-	// every record of this ray. The listener -> Nth hit vector would move the
-	// virtual source with the bounce order.
+	// Arrival direction for VBAP is the listener -> current (last) reflection
+	// point. Each bounce therefore pans from its own hit instead of the first
+	// wall of the ray.
 	float dDirX = 0.0f;
 	float dDirY = 0.0f;
 	float dDirZ = 0.0f;
@@ -289,18 +289,16 @@ extern "C" __global__ void rt_trace(
 		float hz = pz + dz * hitT;
 		int out = i * bounces + b;
 		outDelay[out] = travelled * metersPerBlock / speedOfSound;
-		if (b == 0) {
-			float wx = hx + ox - lx;
-			float wy = hy + oy - ly;
-			float wz = hz + oz - lz;
-			float length = sqrtf(wx * wx + wy * wy + wz * wz);
-			if (length < 1.0e-6f) {
-				length = 1.0e-6f;
-			}
-			dDirX = wx / length;
-			dDirY = wy / length;
-			dDirZ = wz / length;
+		float wx = hx + ox - lx;
+		float wy = hy + oy - ly;
+		float wz = hz + oz - lz;
+		float length = sqrtf(wx * wx + wy * wy + wz * wz);
+		if (length < 1.0e-6f) {
+			length = 1.0e-6f;
 		}
+		dDirX = wx / length;
+		dDirY = wy / length;
+		dDirZ = wz / length;
 		outDir[out * 3 + 0] = dDirX;
 		outDir[out * 3 + 1] = dDirY;
 		outDir[out * 3 + 2] = dDirZ;

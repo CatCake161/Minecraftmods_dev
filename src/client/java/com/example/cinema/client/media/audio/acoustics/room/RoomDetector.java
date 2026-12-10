@@ -539,7 +539,7 @@ public final class RoomDetector {
 		Vec3 cursor = start;
 		for (int i = 0; i < MAX_SKIP_ITERATIONS; i++) {
 			BlockHitResult hit = level.clip(new ClipContext(cursor, end,
-				ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
+				ClipContext.Block.COLLIDER, ClipContext.Fluid.ANY, player));
 			if (hit.getType() != HitResult.Type.BLOCK) {
 				return null;
 			}

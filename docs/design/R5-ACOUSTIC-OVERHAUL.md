@@ -103,6 +103,18 @@ Landed 2026-12-06:
   fill that stops at furniture no longer shrinks the modal/RT bounds.
 - RT grid material lookup now uses the same voxel indexing everywhere.
 
+2026-12-10 late/RT pass:
+- RT trace now emits direction to the current (last) reflection point,
+  not the first hit of the ray.
+- `RT_MIN_ORDER=3`: order 1-2 no longer enter the late bins. The exact CPU
+  early/diffuse path is kept until a real `RtEarlyField` exists.
+- `LATE_RIR_FRAMES_SECONDS=2.50`; the matrix composer now receives the
+  intended `0.05 s` onset and `0.05 s` fade instead of `0 / 0.02`.
+- The live low path cancels the direct distance gain before mixing; the
+  offline calibration reference does the same. Low RIRs already contain
+  source-to-receiver propagation, so the previous `1/d` factor was a second
+  distance attenuation.
+
 Remaining:
 - the large-grid fallback currently drops the room box; it should instead
   clamp around the listener while retaining the nearest walls;
@@ -191,3 +203,5 @@ RT tap density. These change acoustic defaults and need A/B sign-off.
 | 2026-12-06 | pending | RT state | GPU specular now publishes the mirror-state transition so RT accumulation can restart; disabled with late reverb off |
 | 2026-12-10 | `bd8d727` | review fixes | sealed cells absorb (not perfect mirrors); kernel emits speaker index; GPU specular uses per-speaker timing/key; RT failure latch preserved; shared-memory precheck; availability check no longer creates/closes a solver |
 | 2026-12-10 | `78e43a9` | review test | multibox rejects a plan above the device interface shared-memory budget |
+| 2026-12-10 | `2470ff2` | RT/late pass | last-hit direction, RT late min order 3, 2.5 s matrix, 50 ms onset, low distance cancellation |
+| 2026-12-10 | `2470ff2` | voxel/limits | fluid and unloaded cells opaque; specular output and host tap caps; live low distance cancellation |

@@ -206,11 +206,23 @@ public final class AcousticVoxelGrid {
 			for (int z = 0; z < sizeZ; z++) {
 				for (int x = 0; x < sizeX; x++) {
 					cursor.set(x0 + x, y0 + y, z0 + z);
-					BlockState state = level.getBlockState(cursor);
-					if (state.isAir() || AcousticMaterials.isIgnoredObstacle(state)) {
+					int index = (z * sizeY + y) * sizeX + x;
+					if (level instanceof net.minecraft.world.level.Level world
+						&& !world.isLoaded(cursor)) {
+						// An unloaded chunk must not become transparent air in
+						// RT. Seal it like an unknown boundary.
+						solid[index] = 1;
+						reflect[index] = 0.0f;
 						continue;
 					}
-					if (state.getCollisionShape(level, cursor).isEmpty()) {
+					BlockState state = level.getBlockState(cursor);
+					boolean fluid = !state.getFluidState().isEmpty();
+					if (!fluid && (state.isAir()
+						|| AcousticMaterials.isIgnoredObstacle(state))) {
+						continue;
+					}
+					if (!fluid
+						&& state.getCollisionShape(level, cursor).isEmpty()) {
 						continue;
 					}
 					AcousticMaterial material = AcousticMaterials.forState(state);
@@ -219,7 +231,6 @@ public final class AcousticVoxelGrid {
 						: material.scatteringMid();
 					float amplitude = (float) Math.sqrt(Math.max(0.0,
 						Math.min(1.0, 1.0 - absorption)));
-					int index = (z * sizeY + y) * sizeX + x;
 					solid[index] = 1;
 					reflect[index] = Math.max(0.02f, Math.min(1.0f, amplitude));
 					scatter[index] = (float) Math.max(0.0, Math.min(1.0,

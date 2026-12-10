@@ -128,7 +128,7 @@ public final class AvReceiverPlayback {
 	 * Lowest order the kernel emits NEE for. All RT taps then go through the
 	 * same delay/direction aggregation and the same RIR.
 	 */
-	private static final int RT_MIN_ORDER = 1;
+	private static final int RT_MIN_ORDER = 3;
 	/** RT diffuse is enabled through the same path as the late field. */
 	private static final boolean RT_EARLY_DIFFUSE_ENABLED =
 		Boolean.parseBoolean(System.getProperty(
