@@ -41,6 +41,22 @@ class EdgeDiffractionSolverTest {
 			"a clear segment must not add a diffraction tap");
 	}
 
+	@Test
+	void pathLengthsScaleWithMetersPerBlock() {
+		AcousticVoxelGrid grid = doorwayRoom();
+		EdgeDiffractionSolver.Path blocks = EdgeDiffractionSolver.solve(grid,
+			2.5, 4.5, 2.5, 15.5, 4.5, 7.5, 1.0, 343.0);
+		EdgeDiffractionSolver.Path scaled = EdgeDiffractionSolver.solve(grid,
+			2.5, 4.5, 2.5, 15.5, 4.5, 7.5, 0.75, 343.0);
+		assertNotNull(blocks);
+		assertNotNull(scaled);
+		assertEquals(blocks.directMeters() * 0.75, scaled.directMeters(),
+			1.0e-9);
+		assertEquals(blocks.pathMeters() * 0.75, scaled.pathMeters(), 1.0e-9);
+		assertEquals(blocks.excessMeters() * 0.75, scaled.excessMeters(),
+			1.0e-9);
+	}
+
 	private static AcousticVoxelGrid doorwayRoom() {
 		int cells = SIZE_X * SIZE_Y * SIZE_Z;
 		byte[] solid = new byte[cells];
