@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ArdMultiBoxCudaSolverTest {
@@ -93,6 +94,30 @@ class ArdMultiBoxCudaSolverTest {
 			System.out.printf(java.util.Locale.ROOT,
 				"[ard-mb-y] peak=%.3e%n", peak);
 			assertTrue(peak > 0.0, "vertical interface did not transmit");
+		} finally {
+			AcousticScale.setMetersPerBlock(
+				AcousticScale.DEFAULT_METERS_PER_BLOCK);
+		}
+	}
+
+	@Test
+	void rejectsPlanAboveSharedMemoryLimit() {
+		AcousticScale.setMetersPerBlock(1.0);
+		try {
+			ArdBoxPlan plan = new ArdBoxPlan(0, 0, 0, 4, 1.0,
+				List.of(
+					new ArdBoxPlan.Box(0, 0, 0, 5, 2, 2, List.of()),
+					new ArdBoxPlan.Box(6, 0, 0, 11, 2, 2, List.of())),
+				List.of(new ArdBoxPlan.Interface(0, 1, ArdBoxPlan.Axis.X,
+					0, 2, 0, 2)));
+			ArdBoxModel left = ArdBoxModel.build(plan, plan.boxes().get(0),
+				null, new Vec3(3.0, 1.5, 1.5), FC, RATE, 0.5, PPW);
+			ArdBoxModel right = ArdBoxModel.build(plan, plan.boxes().get(1),
+				new Vec3(3.0, 1.5, 1.5), null, FC, RATE, 0.5, PPW);
+
+			assertThrows(IllegalArgumentException.class,
+				() -> ArdMultiBoxCudaSolver.validateSharedMemory(plan,
+					List.of(left, right), 1));
 		} finally {
 			AcousticScale.setMetersPerBlock(
 				AcousticScale.DEFAULT_METERS_PER_BLOCK);

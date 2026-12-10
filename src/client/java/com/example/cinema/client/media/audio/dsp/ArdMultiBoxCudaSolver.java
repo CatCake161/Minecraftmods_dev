@@ -341,6 +341,11 @@ public final class ArdMultiBoxCudaSolver {
 
 	private static void validateSharedMemory(ArdBoxPlan plan,
 											 List<ArdBoxModel> models) {
+		validateSharedMemory(plan, models, maxDynamicShared);
+	}
+
+	static void validateSharedMemory(ArdBoxPlan plan,
+									 List<ArdBoxModel> models, int deviceMax) {
 		int required = 0;
 		for (ArdBoxPlan.Interface face : plan.interfaces()) {
 			for (int index : new int[]{face.a(), face.b()}) {
@@ -350,11 +355,11 @@ public final class ArdMultiBoxCudaSolver {
 				required = Math.max(required, Math.max(eval, project));
 			}
 		}
-		if (required > maxDynamicShared) {
+		if (required > deviceMax) {
 			throw new IllegalArgumentException(String.format(
 				java.util.Locale.ROOT,
 				"multi-box plan needs %d dynamic shared bytes, device max %d",
-				required, maxDynamicShared));
+				required, deviceMax));
 		}
 	}
 
