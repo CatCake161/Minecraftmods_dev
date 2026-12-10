@@ -211,11 +211,13 @@ public final class ClientRirCommand {
 
 	private static int diffractionStatus(FabricClientCommandSource source) {
 		CinemaClientConfig config = CinemaClientConfig.get();
+		AvReceiverPlayback playback = nearestPlayback();
 		source.sendFeedback(Component.literal(String.format(Locale.ROOT,
-			"§6cinema_rir diffraction§7: §f%s§7, gain §f%+.1f dB§7 "
-				+ "(Maekawa single-edge; early bus only)",
+			"§6cinema_rir diffraction§7: §f%s§7, gain §f%+.1f dB§7, "
+				+ "active taps §f%d§7 (Maekawa single-edge; early bus only)",
 			config.diffractionEnabled() ? "ON" : "OFF",
-			config.diffractionGainDb())));
+			config.diffractionGainDb(),
+			playback == null ? 0 : playback.diffractionTapCount())));
 		source.sendFeedback(Component.literal(
 			"§7applies on the next reflection update; pause for a clean A/B"));
 		return 1;

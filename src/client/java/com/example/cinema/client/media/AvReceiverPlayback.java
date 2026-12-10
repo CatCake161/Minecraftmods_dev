@@ -270,8 +270,7 @@ public final class AvReceiverPlayback {
 	private List<ReflectionSource> specularReflections = List.of();
 	private List<LateReflectionBus.Tap> earlySpecularTaps = List.of();
 	private List<LateReflectionBus.Tap> diffractionTaps = List.of();
-	private List<LateReflectionBus.Tap> rtEarlyTaps = List.of();
-	private boolean rtEarlyReady;
+	private List<LateReflectionBus.Tap> rtEarlyTaps = List.of();	private boolean rtEarlyReady;
 	private List<LateReflectionBus.Tap> gpuSpecularLateTaps = List.of();
 	private long lastEarlyMatrixRefreshMillis;
 	private List<ReflectionSource> currentReflectionSources = List.of();
@@ -367,6 +366,11 @@ public final class AvReceiverPlayback {
 	/** Number of physical linked speakers currently driving direct sources. */
 	public int physicalSpeakers() {
 		return physicalSpeakers;
+	}
+
+	/** Number of published single-edge diffraction early taps. */
+	public int diffractionTapCount() {
+		return diffractionTaps.size();
 	}
 
 	/** Current direct-source count in the engine. */
