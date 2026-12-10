@@ -97,11 +97,12 @@ public final class EdgeDiffractionSolver {
 			}
 		}
 		if (!Double.isFinite(bestPath)
-			|| bestExcess < MIN_EXCESS_METERS) {
+			|| bestExcess * metersPerBlock < MIN_EXCESS_METERS) {
 			return null;
 		}
 		double lambda = Math.max(1.0e-3, speedOfSound / REFERENCE_HZ);
-		double fresnel = 2.0 * bestExcess / lambda;
+		double excessMeters = bestExcess * metersPerBlock;
+		double fresnel = 2.0 * excessMeters / lambda;
 		double attenuationDb = 10.0 * Math.log10(3.0
 			+ 20.0 * Math.max(0.0, fresnel));
 		double length = distance(bestX, bestY, bestZ, listenerX, listenerY,
@@ -109,8 +110,8 @@ public final class EdgeDiffractionSolver {
 		if (!(length > 1.0e-6)) {
 			return null;
 		}
-		return new Path(bestX, bestY, bestZ, bestPath, direct,
-			bestExcess, attenuationDb,
+		return new Path(bestX, bestY, bestZ, bestPath * metersPerBlock,
+			direct * metersPerBlock, excessMeters, attenuationDb,
 			(float) ((bestX - listenerX) / length),
 			(float) ((bestY - listenerY) / length),
 			(float) ((bestZ - listenerZ) / length));

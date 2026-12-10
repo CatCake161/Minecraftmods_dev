@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -21,6 +22,8 @@ class EdgeDiffractionSolverTest {
 		assertNotNull(path, "a blocked doorway must produce a diffraction path");
 		assertTrue(path.pathMeters() > path.directMeters(),
 			"diffraction path must be longer than the blocked direct path");
+		assertEquals(13.928, path.directMeters(), 0.02,
+			"distance must be reported in metres, not blocks");
 		assertTrue(path.excessMeters() > 0.0);
 		assertTrue(path.attenuationDb() >= 4.0,
 			"Maekawa attenuation at the shadow boundary is at least 3");
