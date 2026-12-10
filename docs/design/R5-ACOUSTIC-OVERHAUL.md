@@ -213,9 +213,11 @@ Landed 2026-12-06:
 
 2026-12-10 fixes: low-path distance staging (live and offline), 2.5 s matrix,
 50 ms onset, 250/500 Hz bands, per-speaker RT identity/delay, RT tap cap and a
-tail low-pass. The matrix gain remains a separate 0 dB trim (`lateMatrixGainDb`)
-so it does not inherit the legacy `wetGainDb`; absolute level still needs an
-ARD A/B before any default change.
+tail low-pass. The matrix gain is a separate 0 dB trim (`lateMatrixGainDb`) and
+does not inherit the legacy `wetGainDb`; `LateMatrixAbsoluteGainTest` proves the
+baked tap reaches the mix at `OUTPUT_BASE_GAIN * trim` regardless of the direct
+target. The remaining decision is the default trim value after an ARD A/B, not
+the gain staging itself.
 
 - Use ARD low RIR as the reference for decay, band shape and early/late
   overlap.
