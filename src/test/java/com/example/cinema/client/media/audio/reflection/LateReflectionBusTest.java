@@ -357,7 +357,7 @@ class LateReflectionBusTest {
 
 	@Test
 	void tapBandsSurviveCopyHelpersAndEquality() {
-		float[] bands = {1.0f, 0.8f, 0.5f, 0.25f, 0.1f, 0.05f};
+		float[] bands = {1.0f, 0.8f, 0.5f, 0.25f, 0.1f, 0.05f, 0.02f, 0.01f};
 		LateReflectionBus.Tap tap = new LateReflectionBus.Tap(0, 0.010, 1.0,
 			7_000.0, new float[]{0.0f, 0.0f, -1.0f}, new int[]{0},
 			new float[]{1.0f}, "rt:0", MaterialReflectionFilter.FLAT, 0,
@@ -372,7 +372,7 @@ class LateReflectionBusTest {
 		assertEquals(tap, tap.withOrder(0));
 		assertEquals(tap.hashCode(), tap.withOrder(0).hashCode());
 
-		float[] clamped = {10.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+		float[] clamped = {10.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
 		LateReflectionBus.Tap limited = new LateReflectionBus.Tap(0, 0.0,
 			1.0, 7_000.0, new float[]{0.0f, 0.0f, -1.0f}, new int[]{0},
 			new float[]{1.0f}, "rt:0", MaterialReflectionFilter.FLAT, 0,

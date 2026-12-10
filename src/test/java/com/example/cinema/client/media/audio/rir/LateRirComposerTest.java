@@ -122,9 +122,11 @@ class LateRirComposerTest {
 		LegacyTapBaker.BakedMatrix baked = LegacyTapBaker.BakedMatrix.of(
 			rate, taps);
 		float[][] flatBands = new float[INPUTS][];
-		flatBands[0] = new float[]{1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+		flatBands[0] = new float[]{1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
+			1.0f};
 		float[][] darkBands = new float[INPUTS][];
-		darkBands[0] = new float[]{1.0f, 1.0f, 0.5f, 0.25f, 0.125f, 0.0625f};
+		darkBands[0] = new float[]{1.0f, 1.0f, 1.0f, 0.5f, 0.25f, 0.125f,
+			0.0625f, 0.0625f};
 		LateRirComposer.Parameters flat = new LateRirComposer.Parameters(
 			rate, frames, 0.0, 0.002, 7_000.0, 5L, flatBands);
 		LateRirComposer.Parameters dark = new LateRirComposer.Parameters(
@@ -154,7 +156,7 @@ class LateRirComposerTest {
 		taps[0][0][100] = 0.5f;
 		LegacyTapBaker.BakedMatrix baked = LegacyTapBaker.BakedMatrix.of(
 			rate, taps);
-		// Band 0 (1 kHz) decays slowly, band 3 (8 kHz) decays fast, then swap.
+		// Band 2 (1 kHz) decays slowly, band 5 (8 kHz) decays fast, then swap.
 		LateTailProfile slowLow = profile(0.98, 0.45);
 		LateTailProfile slowHigh = profile(0.45, 0.98);
 		LateRirComposer.Parameters lowParameters =
@@ -187,8 +189,8 @@ class LateRirComposerTest {
 		float[] edr = new float[INPUTS * bins * bands];
 		for (int bin = 0; bin < bins; bin++) {
 			for (int band = 0; band < bands; band++) {
-				double ratio = band == 0 ? lowRatio
-					: band == 3 ? highRatio : 0.10;
+				double ratio = band == 2 ? lowRatio
+					: band == 5 ? highRatio : 0.10;
 				edr[bin * bands + band] = (float) Math.pow(ratio, bin);
 			}
 		}

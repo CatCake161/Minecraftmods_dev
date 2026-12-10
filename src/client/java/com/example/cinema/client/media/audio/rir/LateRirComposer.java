@@ -320,18 +320,27 @@ public final class LateRirComposer {
 		double[] z2 = new double[bands];
 		double[] tail = new double[frames];
 		double tailEnergy = 0.0;
+		// A one-pole low-pass on the noise source keeps the synthetic tail from
+		// extending flat to Nyquist. The per-band EDR profile still shapes the
+		// decay below the cutoff, so this is a ceiling, not a replacement for
+		// the band EQ.
+		double lowPassHz = Math.max(200.0, Math.min(rate * 0.45,
+			parameters.tailLowPassHz()));
+		double lowPassAlpha = 1.0 - Math.exp(-2.0 * Math.PI * lowPassHz / rate);
+		double lowPassState = 0.0;
 		Random random = new Random(parameters.seed()
 			^ ((long) input << 32) ^ (output * 0x9E3779B9L));
 		for (int frame = 0; frame < frames; frame++) {
 			double noise = random.nextDouble() * 2.0 - 1.0;
+			lowPassState += lowPassAlpha * (noise - lowPassState);
 			double gain = tailGain(frame, start, fadeFrames);
 			double sum = 0.0;
 			for (int band = 0; band < bands; band++) {
 				Biquad section = filters[band];
-				double y = section.b0() * noise + z1[band];
-				z1[band] = section.b1() * noise - section.a1() * y
+				double y = section.b0() * lowPassState + z1[band];
+				z1[band] = section.b1() * lowPassState - section.a1() * y
 					+ z2[band];
-				z2[band] = section.b2() * noise - section.a2() * y;
+				z2[band] = section.b2() * lowPassState - section.a2() * y;
 				sum += y * bandNorm[band] * Math.sqrt(curve[band][frame]);
 			}
 			double value = sum * gain;

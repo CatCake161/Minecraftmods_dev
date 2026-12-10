@@ -123,6 +123,13 @@ class CudaSpecularSolverTest {
 						key + " gain rel " + gainError);
 					assertTrue(directionError(cpuTap, listener, gpu) < 1.0e-3,
 						key + " dir");
+					Point3 firstPoint = cpuTap.reflectionPoints().get(0);
+					double pointError = Math.max(
+						Math.abs(firstPoint.x() - gpu.pointX()),
+						Math.max(Math.abs(firstPoint.y() - gpu.pointY()),
+							Math.abs(firstPoint.z() - gpu.pointZ())));
+					assertTrue(pointError < 1.0e-3,
+						key + " point " + pointError);
 				}
 				double rate = union.isEmpty() ? 1.0
 					: matched / (double) union.size();

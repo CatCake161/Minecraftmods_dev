@@ -178,6 +178,9 @@ struct SpecularScene {
 	int* outChannel;
 	int* outSpeaker;
 	int* outSeq;
+	// World-space first reflection point (speaker -> room), used for the
+	// physical speaker's directivity at the emitting surface.
+	float* outPoint;
 	int* outCount;
 	int capacity;
 };
@@ -308,7 +311,9 @@ __device__ __forceinline__ bool legClear(const SpecularScene& sc,
 __device__ __forceinline__ void emitTap(const SpecularScene& sc, int channel,
 										int speaker, float delay, float dirX,
 										float dirY, float dirZ, float gain,
-										int order, int sequence)
+										int order, int sequence,
+										float pointX, float pointY,
+										float pointZ)
 {
 	const int slot = atomicAdd(sc.outCount, 1);
 	if (slot >= sc.capacity) {
@@ -323,6 +328,9 @@ __device__ __forceinline__ void emitTap(const SpecularScene& sc, int channel,
 	sc.outChannel[slot] = channel;
 	sc.outSpeaker[slot] = speaker;
 	sc.outSeq[slot] = sequence;
+	sc.outPoint[slot * 3] = pointX;
+	sc.outPoint[slot * 3 + 1] = pointY;
+	sc.outPoint[slot * 3 + 2] = pointZ;
 }
 
 template <int ORDER>
@@ -532,7 +540,7 @@ __device__ __forceinline__ void solveSequence(const SpecularScene& sc,
 	}
 	emitTap(sc, channel, speaker, relativeSeconds + sc.directDelay,
 		dirX / length, dirY / length, dirZ / length, tapGain, ORDER,
-		sequence);
+		sequence, r0X, r0Y, r0Z);
 }
 
 extern "C" __global__ void rt_specular(
@@ -567,6 +575,7 @@ extern "C" __global__ void rt_specular(
 	int* __restrict__ outChannel,
 	int* __restrict__ outSpeaker,
 	int* __restrict__ outSeq,
+	float* __restrict__ outPoint,
 	int* __restrict__ outCount,
 	int capacity)
 {
@@ -615,6 +624,7 @@ extern "C" __global__ void rt_specular(
 	sc.outChannel = outChannel;
 	sc.outSpeaker = outSpeaker;
 	sc.outSeq = outSeq;
+	sc.outPoint = outPoint;
 	sc.outCount = outCount;
 	sc.capacity = capacity;
 

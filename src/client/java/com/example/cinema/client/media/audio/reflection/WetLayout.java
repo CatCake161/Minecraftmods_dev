@@ -195,6 +195,17 @@ public final class WetLayout {
 				? sourceIndices[point] : -1;
 		}
 
+		/** Layout point for an original physical-speaker index, or -1. */
+		public int pointForSource(int source) {
+			for (int point = 0; point < physicalCount
+				&& point < sourceIndices.length; point++) {
+				if (sourceIndices[point] == source) {
+					return point;
+				}
+			}
+			return -1;
+		}
+
 		public boolean isLfeIndex(int index) {
 			for (int lfe : lfeIndices) {
 				if (lfe == index) {

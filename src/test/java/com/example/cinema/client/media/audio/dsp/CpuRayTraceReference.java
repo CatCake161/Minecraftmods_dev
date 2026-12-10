@@ -276,6 +276,8 @@ final class CpuRayTraceReference {
 
 				float[] chanW = new float[CHANNELS];
 				float[] chanD = new float[CHANNELS];
+				float[] spkW = new float[spCount];
+				float[] spkD = new float[spCount];
 				// Next-event estimation: only the diffuse lobe connects to a
 				// speaker. Every hit with order = b + 1 >= minOrder feeds the
 				// field; orders 1-2 belong to the exact solver in production.
@@ -315,7 +317,12 @@ final class CpuRayTraceReference {
 							/ (PI * Math.max(1.0f, pathMeters)) * ampNorm;
 						chanW[channel] += weight;
 						chanD[channel] += weight * pathSeconds;
+						spkW[s] += weight;
+						spkD[s] += weight * pathSeconds;
 					}
+				}
+				for (int s = 0; s < spCount; s++) {
+					spkD[s] = spkW[s] > 0.0f ? spkD[s] / spkW[s] : 0.0f;
 				}
 				float[] chanGains = new float[CHANNELS];
 				float[] chanDelays = new float[CHANNELS];
@@ -334,7 +341,7 @@ final class CpuRayTraceReference {
 				hits[out] = new CudaRayTracer.Hit(delay, dDirX, dDirY, dDirZ,
 					energy, gain > 0.0f ? bestChannel : -1, gain,
 					b + 1, highOut, materialOut, chanGains, chanDelays,
-					hitBands);
+					hitBands, hx + ox, hy + oy, hz + oz, spkW, spkD);
 
 				// Mixed continuation: mirror for low scatter, cosine diffuse
 				// around the normal for high scatter.

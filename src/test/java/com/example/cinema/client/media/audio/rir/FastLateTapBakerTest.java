@@ -73,7 +73,8 @@ class FastLateTapBakerTest {
 	@Test
 	void bandsShapeTheHighFrequencies() {
 		int rate = 48_000;
-		float[] bands = {1.0f, 1.0f, 0.5f, 0.25f, 0.125f, 0.0625f};
+		float[] bands = {1.0f, 1.0f, 1.0f, 0.5f, 0.25f, 0.125f, 0.0625f,
+			0.0625f};
 		LateReflectionBus.Tap tap = new LateReflectionBus.Tap(0, 0.0, 1.0,
 			7_000.0, new float[]{0.0f, 0.0f, -1.0f}, new int[]{0},
 			new float[]{1.0f}, "band", MaterialReflectionFilter.FLAT, 0,
@@ -98,7 +99,8 @@ class FastLateTapBakerTest {
 		LateReflectionBus.Tap damped = new LateReflectionBus.Tap(0, 0.0, 1.0,
 			3_000.0, new float[]{0.0f, 0.0f, -1.0f}, new int[]{0},
 			new float[]{1.0f}, "damped", MaterialReflectionFilter.FLAT, 0);
-		float[] flatBands = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+		float[] flatBands = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
+			1.0f};
 		LateReflectionBus.Tap flat = new LateReflectionBus.Tap(0, 0.0, 1.0,
 			3_000.0, new float[]{0.0f, 0.0f, -1.0f}, new int[]{0},
 			new float[]{1.0f}, "flat", MaterialReflectionFilter.FLAT, 0,

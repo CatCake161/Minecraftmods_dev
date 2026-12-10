@@ -25,6 +25,18 @@ public final class CudaSpecularPath implements AutoCloseable {
 	private static final int MAX_PATH_TAPS = 8_192;
 	private CudaSpecularSolver solver;
 
+	/**
+	 * Physical-speaker directivity evaluated at the emitting surface. The
+	 * solver knows the speaker index and first reflection point of every path,
+	 * so the client can supply its speaker-profile model without the audio
+	 * package depending on UI settings.
+	 */
+	@FunctionalInterface
+	public interface Directivity {
+		double gain(int speaker, float x, float y, float z,
+					double pathMeters, AcousticMaterial material);
+	}
+
 	/** True when the opt-in switch is on and the CUDA path is usable. */
 	public static boolean available() {
 		return Boolean.parseBoolean(System.getProperty(
@@ -46,6 +58,23 @@ public final class CudaSpecularPath implements AutoCloseable {
 											 double temperatureC,
 											 double humidityPercent,
 											 double pressureKpa) {
+		return solve(grid, surfaces, listener, speakers, roomVersion,
+			maxDelaySeconds, minGain, temperatureC, humidityPercent,
+			pressureKpa, null);
+	}
+
+	/** Same as above, with physical-speaker directivity on every tap. */
+	public List<LateReflectionBus.Tap> solve(AcousticVoxelGrid grid,
+											 List<AcousticSurface> surfaces,
+											 Vec3 listener,
+											 List<CudaSpecularSolver.Speaker> speakers,
+											 long roomVersion,
+											 float maxDelaySeconds,
+											 float minGain,
+											 double temperatureC,
+											 double humidityPercent,
+											 double pressureKpa,
+											 Directivity directivity) {
 		if (grid == null || surfaces == null || surfaces.isEmpty()
 			|| listener == null || speakers == null || speakers.isEmpty()) {
 			return List.of();
@@ -97,6 +126,9 @@ public final class CudaSpecularPath implements AutoCloseable {
 				CudaSpecularSolver.SPEED_OF_SOUND);
 			double directDelay = directDelaySeconds(tap, speakers, listener,
 				CudaSpecularSolver.SPEED_OF_SOUND);
+			double directivityGain = directivity == null ? 1.0
+				: directivity.gain(tap.speaker(), tap.pointX(), tap.pointY(),
+					tap.pointZ(), pathMeters, material);
 			double damping = Math.max(2_000.0,
 				12_000.0 - 150.0 * pathMeters);
 			float[] bands = com.example.cinema.client.media.audio.dsp
@@ -105,7 +137,8 @@ public final class CudaSpecularPath implements AutoCloseable {
 			String key = "spec:" + tap.order() + ":" + tap.sequence()
 				+ ":" + tap.speaker() + ":" + tap.channel();
 			taps.add(new LateReflectionBus.Tap(tap.channel(),
-				tap.delaySeconds() + directDelay, tap.gain(), damping,
+				tap.delaySeconds() + directDelay, tap.gain() * directivityGain,
+				damping,
 				new float[]{tap.dirX(), tap.dirY(), tap.dirZ()},
 				null, null, key, filter, tap.order(), bands));
 		}

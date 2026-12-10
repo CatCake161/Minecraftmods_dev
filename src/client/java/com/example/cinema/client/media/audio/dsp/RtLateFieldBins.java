@@ -53,12 +53,12 @@ public final class RtLateFieldBins {
 	/** Longest delay a bin can hold, in seconds. */
 	public static final double MAX_DELAY_SECONDS = DELAY_BINS * DELAY_BIN_SECONDS;
 	/**
-	 * Heap bytes one bin costs: {@code energy} is a double, the seven other
-	 * per-bin fields (delay, three direction sums, high, order, material peak)
-	 * are floats and {@code material} is an int.
+	 * Heap bytes one bin costs: {@code energy} is a double, the eleven other
+	 * per-bin floats (delay, three direction sums, high, order, material peak,
+	 * speaker peak/delay/hit distance) plus two ints (material, speaker).
 	 */
-	public static final int BIN_BYTES = Double.BYTES + 8 * Float.BYTES
-		+ Integer.BYTES;
+	public static final int BIN_BYTES = Double.BYTES + 11 * Float.BYTES
+		+ 2 * Integer.BYTES;
 	/** Total heap footprint of the always-on bin arrays, in bytes. */
 	public static final long BIN_MEMORY_BYTES = (long) BIN_COUNT * BIN_BYTES;
 	/**
@@ -76,7 +76,9 @@ public final class RtLateFieldBins {
 	 */
 	public record BinTap(int channel, double delaySeconds, double gain,
 						 float[] direction, double high, int material,
-						 double scatter, int order, float[] bands) {
+						 double scatter, int order, float[] bands,
+						 int speaker, double speakerDelaySeconds,
+						 double hitDistanceBlocks) {
 		public BinTap {
 			bands = bands == null ? null : bands.clone();
 		}
@@ -85,13 +87,13 @@ public final class RtLateFieldBins {
 					  float[] direction, double high, int material,
 					  double scatter, int order) {
 			this(channel, delaySeconds, gain, direction, high, material,
-				scatter, order, null);
+				scatter, order, null, -1, delaySeconds, 0.0);
 		}
 
 		public BinTap(int channel, double delaySeconds, double gain,
 					  float[] direction, double high, int material, int order) {
 			this(channel, delaySeconds, gain, direction, high, material, 1.0,
-				order, null);
+				order, null, -1, delaySeconds, 0.0);
 		}
 	}
 
@@ -107,6 +109,11 @@ public final class RtLateFieldBins {
 	/** Material of the strongest single hit; the bin's material vote. */
 	private final int[] material = new int[BIN_COUNT];
 	private final float[] materialPeak = new float[BIN_COUNT];
+	/** Strongest speaker vote plus its exact path length and hit distance. */
+	private final int[] speaker = new int[BIN_COUNT];
+	private final float[] speakerPeak = new float[BIN_COUNT];
+	private final float[] speakerDelay = new float[BIN_COUNT];
+	private final float[] hitDistance = new float[BIN_COUNT];
 	/**
 	 * Energy-weighted six-band sums and their power weight, allocated on the
 	 * first banded hit. {@code bands[k * BIN_COUNT + index]}.
@@ -117,6 +124,7 @@ public final class RtLateFieldBins {
 
 	public RtLateFieldBins() {
 		Arrays.fill(material, -1);
+		Arrays.fill(speaker, -1);
 	}
 
 	/** Clears every bin and the pass count. */
@@ -131,6 +139,10 @@ public final class RtLateFieldBins {
 		Arrays.fill(orderSum, 0.0f);
 		Arrays.fill(material, -1);
 		Arrays.fill(materialPeak, 0.0f);
+		Arrays.fill(speaker, -1);
+		Arrays.fill(speakerPeak, 0.0f);
+		Arrays.fill(speakerDelay, 0.0f);
+		Arrays.fill(hitDistance, 0.0f);
 		if (bandSum != null) {
 			Arrays.fill(bandSum, 0.0f);
 		}
@@ -190,6 +202,20 @@ public final class RtLateFieldBins {
 					   float dy, float dz, float gain, float high,
 					   int order, int materialIndex, double scatter,
 					   float[] bands) {
+		return add(channel, delaySeconds, dx, dy, dz, gain, high, order,
+			materialIndex, scatter, bands, -1, delaySeconds, 0.0);
+	}
+
+	/**
+	 * Full form carrying the physical speaker that received the hit and its
+	 * exact path, so the published tap can keep per-speaker identity instead
+	 * of collapsing into the 5.1 channel centroid.
+	 */
+	public boolean add(int channel, double delaySeconds, float dx,
+					   float dy, float dz, float gain, float high,
+					   int order, int materialIndex, double scatter,
+					   float[] bands, int speakerIndex,
+					   double speakerDelaySeconds, double hitDistanceBlocks) {
 		if (channel < 0 || channel >= CHANNELS) {
 			return false;
 		}
@@ -217,6 +243,13 @@ public final class RtLateFieldBins {
 		if (power > materialPeak[index]) {
 			materialPeak[index] = (float) power;
 			material[index] = materialIndex;
+		}
+		if (speakerIndex >= 0 && power > speakerPeak[index]) {
+			speakerPeak[index] = (float) power;
+			speaker[index] = speakerIndex;
+			speakerDelay[index] = (float) Math.max(0.0,
+				speakerDelaySeconds);
+			hitDistance[index] = (float) Math.max(0.0, hitDistanceBlocks);
 		}
 		if (bands != null && bands.length >= HighFrequencyBands.COUNT) {
 			if (bandSum == null) {
@@ -337,7 +370,11 @@ public final class RtLateFieldBins {
 						Math.max(0.0, Math.min(1.0, high)),
 						material[index],
 						Math.max(0.0, Math.min(1.0, scatter)),
-						Math.max(0, Math.min(5, order)), bands));
+						Math.max(0, Math.min(5, order)), bands,
+						speaker[index],
+						Math.max(0.0, Math.min(MAX_DELAY_SECONDS,
+							speakerDelay[index])),
+						Math.max(0.0, hitDistance[index])));
 				}
 			}
 		}

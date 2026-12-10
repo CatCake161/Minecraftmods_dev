@@ -12,9 +12,10 @@ import com.example.cinema.client.media.audio.acoustics.room.AcousticMaterial;
  * is the real ISO 9613-1 value at each band centre.
  */
 public final class HighFrequencyBands {
-	public static final int COUNT = 6;
+	public static final int COUNT = 8;
 	public static final double[] FREQUENCIES_HZ = {
-		1_000.0, 2_000.0, 4_000.0, 8_000.0, 16_000.0, 20_000.0
+		250.0, 500.0, 1_000.0, 2_000.0, 4_000.0, 8_000.0, 16_000.0,
+		20_000.0
 	};
 
 	private HighFrequencyBands() {
@@ -36,8 +37,9 @@ public final class HighFrequencyBands {
 
 	/**
 	 * Per-band amplitude reflection from the current three-band material.
-	 * Bands 4/8/16/20 kHz share the high-band coefficient; 2 kHz averages the
-	 * mid/high energy. This is an interim mapping, not measured six-band data.
+	 * 250/500 Hz use the low coefficient, 1 kHz the mid coefficient, 2 kHz
+	 * blends mid/high, and 4 kHz and above use the high coefficient. This is
+	 * an interim mapping, not measured octave-band data.
 	 */
 	public static float[] materialGains(AcousticMaterial material) {
 		float[] gains = new float[COUNT];
@@ -45,15 +47,21 @@ public final class HighFrequencyBands {
 			java.util.Arrays.fill(gains, 1.0f);
 			return gains;
 		}
-		double mid = Math.max(0.0, Math.min(1.0, 1.0 - material.mid()));
-		double high = Math.max(0.0, Math.min(1.0, 1.0 - material.high()));
-		double blend = Math.sqrt(0.5 * (mid + high));
-		gains[0] = (float) Math.sqrt(mid);
-		gains[1] = (float) blend;
-		gains[2] = (float) Math.sqrt(high);
-		gains[3] = gains[2];
-		gains[4] = gains[2];
-		gains[5] = gains[2];
+		double low = Math.sqrt(Math.max(0.0,
+			Math.min(1.0, 1.0 - material.low())));
+		double mid = Math.sqrt(Math.max(0.0,
+			Math.min(1.0, 1.0 - material.mid())));
+		double high = Math.sqrt(Math.max(0.0,
+			Math.min(1.0, 1.0 - material.high())));
+		double blend = Math.sqrt(0.5 * ((1.0 - material.mid())
+			+ (1.0 - material.high())));
+		gains[0] = (float) low;
+		gains[1] = (float) low;
+		gains[2] = (float) mid;
+		gains[3] = (float) blend;
+		for (int band = 4; band < COUNT; band++) {
+			gains[band] = (float) high;
+		}
 		return gains;
 	}
 

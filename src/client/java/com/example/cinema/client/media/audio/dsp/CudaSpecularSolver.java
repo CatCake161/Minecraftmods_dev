@@ -81,7 +81,15 @@ public final class CudaSpecularSolver implements AutoCloseable {
 	 */
 	public record Tap(int channel, int speaker, float delaySeconds, float dirX,
 					  float dirY, float dirZ, float gain, int order,
-					  int sequence) {
+					  int sequence, float pointX, float pointY,
+					  float pointZ) {
+		/** Legacy form without the emitting-surface point. */
+		public Tap(int channel, int speaker, float delaySeconds, float dirX,
+				   float dirY, float dirZ, float gain, int order,
+				   int sequence) {
+			this(channel, speaker, delaySeconds, dirX, dirY, dirZ, gain,
+				order, sequence, 0.0f, 0.0f, 0.0f);
+		}
 	}
 
 	/**
@@ -122,6 +130,7 @@ public final class CudaSpecularSolver implements AutoCloseable {
 	private long dOutChannel;
 	private long dOutSpeaker;
 	private long dOutSeq;
+	private long dOutPoint;
 	private long dOutCount;
 
 	private int gridCells;
@@ -383,6 +392,7 @@ public final class CudaSpecularSolver implements AutoCloseable {
 			Memory argOutChannel = argLong(dOutChannel);
 			Memory argOutSpeaker = argLong(dOutSpeaker);
 			Memory argOutSeq = argLong(dOutSeq);
+			Memory argOutPoint = argLong(dOutPoint);
 			Memory argOutCount = argLong(dOutCount);
 			Memory argCapacity = argInt((int) capacity);
 			Memory[] args = {argPlaneN, argPlaneD, argPlaneMinU, argPlaneMaxU,
@@ -393,7 +403,7 @@ public final class CudaSpecularSolver implements AutoCloseable {
 				argSeqCount, argMaxDelay, argMinGain, argDirectDelay,
 				argMeters, argSpeed, argOutDelay, argOutGain, argOutDir,
 				argOutOrder, argOutChannel, argOutSpeaker, argOutSeq,
-				argOutCount, argCapacity};
+				argOutPoint, argOutCount, argCapacity};
 			Memory pointers = pointerTable(args);
 			int grid = (sequences + THREADS - 1) / THREADS;
 			CudaContext.check(driver.cuLaunchKernel(
@@ -420,6 +430,7 @@ public final class CudaSpecularSolver implements AutoCloseable {
 			Memory hChannel = new Memory((long) count * Integer.BYTES);
 			Memory hSpeaker = new Memory((long) count * Integer.BYTES);
 			Memory hSeq = new Memory((long) count * Integer.BYTES);
+			Memory hPoint = new Memory((long) count * 3L * Float.BYTES);
 			CudaContext.check(driver.cuMemcpyDtoHV2(hDelay, dOutDelay,
 				(long) count * Float.BYTES), "cuMemcpyDtoH(delay)");
 			CudaContext.check(driver.cuMemcpyDtoHV2(hGain, dOutGain,
@@ -434,6 +445,8 @@ public final class CudaSpecularSolver implements AutoCloseable {
 				(long) count * Integer.BYTES), "cuMemcpyDtoH(speaker)");
 			CudaContext.check(driver.cuMemcpyDtoHV2(hSeq, dOutSeq,
 				(long) count * Integer.BYTES), "cuMemcpyDtoH(seq)");
+			CudaContext.check(driver.cuMemcpyDtoHV2(hPoint, dOutPoint,
+				(long) count * 3L * Float.BYTES), "cuMemcpyDtoH(point)");
 			float[] delays = hDelay.getFloatArray(0, count);
 			float[] gains = hGain.getFloatArray(0, count);
 			float[] dirs = hDir.getFloatArray(0, count * 3);
@@ -441,11 +454,13 @@ public final class CudaSpecularSolver implements AutoCloseable {
 			int[] channels = hChannel.getIntArray(0, count);
 			int[] speakerIds = hSpeaker.getIntArray(0, count);
 			int[] seqs = hSeq.getIntArray(0, count);
+			float[] points = hPoint.getFloatArray(0, count * 3);
 			List<Tap> taps = new ArrayList<>(count);
 			for (int i = 0; i < count; i++) {
 				taps.add(new Tap(channels[i], speakerIds[i], delays[i],
 					dirs[i * 3], dirs[i * 3 + 1], dirs[i * 3 + 2],
-					gains[i], orders[i], seqs[i]));
+					gains[i], orders[i], seqs[i], points[i * 3],
+					points[i * 3 + 1], points[i * 3 + 2]));
 			}
 			taps.sort(TAP_ORDER);
 			return new Result(taps, sequences, catalogSize, truncated,
@@ -714,6 +729,7 @@ public final class CudaSpecularSolver implements AutoCloseable {
 		dOutChannel = alloc(driver, (long) capacity * Integer.BYTES);
 		dOutSpeaker = alloc(driver, (long) capacity * Integer.BYTES);
 		dOutSeq = alloc(driver, (long) capacity * Integer.BYTES);
+		dOutPoint = alloc(driver, (long) capacity * 3L * Float.BYTES);
 		dOutCount = alloc(driver, Integer.BYTES);
 	}
 
@@ -786,6 +802,7 @@ public final class CudaSpecularSolver implements AutoCloseable {
 		dOutChannel = free(driver, dOutChannel);
 		dOutSpeaker = free(driver, dOutSpeaker);
 		dOutSeq = free(driver, dOutSeq);
+		dOutPoint = free(driver, dOutPoint);
 		dOutCount = free(driver, dOutCount);
 		outCapacity = 0;
 	}

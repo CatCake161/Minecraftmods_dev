@@ -187,6 +187,39 @@ class RayTraceGoldenRoomTest {
 							>= g.delaySeconds(),
 						"channel delay must include the last NEE segment");
 				}
+				// The per-speaker arrays are the identity/delay source for the
+				// early field and the late-bin speaker vote.
+				assertEquals(c.hasSpeakerData(), g.hasSpeakerData(),
+					"slot " + i + " speaker data presence");
+				assertEquals(speakers.size(), g.speakerGains().length,
+					"slot " + i + " speaker count");
+				double hitDelta = Math.max(
+					Math.abs((double) g.hitX() - c.hitX()),
+					Math.max(Math.abs((double) g.hitY() - c.hitY()),
+						Math.abs((double) g.hitZ() - c.hitZ())));
+				assertTrue(hitDelta < 1.0e-3,
+					"slot " + i + " hit position delta " + hitDelta);
+				for (int s = 0; s < speakers.size(); s++) {
+					float gpuSpeakerGain = g.speakerGain(s);
+					float cpuSpeakerGain = c.speakerGain(s);
+					boolean gpuSpeakerHas = gpuSpeakerGain > 1.0e-9f;
+					boolean cpuSpeakerHas = cpuSpeakerGain > 1.0e-9f;
+					assertEquals(cpuSpeakerHas, gpuSpeakerHas,
+						"slot " + i + " speaker " + s + " presence");
+					if (!gpuSpeakerHas || !cpuSpeakerHas) {
+						continue;
+					}
+					double speakerGainRelative = Math.abs(
+						(double) gpuSpeakerGain - cpuSpeakerGain)
+						/ Math.max(1.0e-12, cpuSpeakerGain);
+					assertTrue(speakerGainRelative < 0.05,
+						"slot " + i + " speaker " + s + " gain mismatch");
+					double speakerDelayDelta = Math.abs(
+						(double) g.speakerDelay(s) - c.speakerDelay(s));
+					assertTrue(speakerDelayDelta < 1.0e-3,
+						"slot " + i + " speaker " + s + " delay delta "
+							+ speakerDelayDelta);
+				}
 			}
 
 			assertEquals(cpuConnected, connected,
@@ -380,6 +413,39 @@ class RayTraceGoldenRoomTest {
 					assertTrue(g.channelDelay(ch) + 1.0e-6f
 							>= g.delaySeconds(),
 						"channel delay must include the last NEE segment");
+				}
+				// The per-speaker arrays are the identity/delay source for the
+				// early field and the late-bin speaker vote.
+				assertEquals(c.hasSpeakerData(), g.hasSpeakerData(),
+					"slot " + i + " speaker data presence");
+				assertEquals(speakers.size(), g.speakerGains().length,
+					"slot " + i + " speaker count");
+				double hitDelta = Math.max(
+					Math.abs((double) g.hitX() - c.hitX()),
+					Math.max(Math.abs((double) g.hitY() - c.hitY()),
+						Math.abs((double) g.hitZ() - c.hitZ())));
+				assertTrue(hitDelta < 1.0e-3,
+					"slot " + i + " hit position delta " + hitDelta);
+				for (int s = 0; s < speakers.size(); s++) {
+					float gpuSpeakerGain = g.speakerGain(s);
+					float cpuSpeakerGain = c.speakerGain(s);
+					boolean gpuSpeakerHas = gpuSpeakerGain > 1.0e-9f;
+					boolean cpuSpeakerHas = cpuSpeakerGain > 1.0e-9f;
+					assertEquals(cpuSpeakerHas, gpuSpeakerHas,
+						"slot " + i + " speaker " + s + " presence");
+					if (!gpuSpeakerHas || !cpuSpeakerHas) {
+						continue;
+					}
+					double speakerGainRelative = Math.abs(
+						(double) gpuSpeakerGain - cpuSpeakerGain)
+						/ Math.max(1.0e-12, cpuSpeakerGain);
+					assertTrue(speakerGainRelative < 0.05,
+						"slot " + i + " speaker " + s + " gain mismatch");
+					double speakerDelayDelta = Math.abs(
+						(double) g.speakerDelay(s) - c.speakerDelay(s));
+					assertTrue(speakerDelayDelta < 1.0e-3,
+						"slot " + i + " speaker " + s + " delay delta "
+							+ speakerDelayDelta);
 				}
 			}
 			assertEquals(RAYS * BOUNCES, hits,

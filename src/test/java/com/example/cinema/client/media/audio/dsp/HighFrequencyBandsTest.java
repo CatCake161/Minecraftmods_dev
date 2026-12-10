@@ -11,9 +11,9 @@ class HighFrequencyBandsTest {
 	void airAbsorptionRisesWithFrequencyAndDistance() {
 		float[] near = HighFrequencyBands.airGains(5.0, 20.0, 50.0, 101.325);
 		float[] far = HighFrequencyBands.airGains(30.0, 20.0, 50.0, 101.325);
-		assertTrue(near[0] > near[4], "1 kHz should survive better than 16 kHz");
-		assertTrue(far[4] < near[4], "16 kHz should fall with distance");
-		assertTrue(far[0] > far[4]);
+		assertTrue(near[0] > near[6], "250 Hz should survive better than 16 kHz");
+		assertTrue(far[6] < near[6], "16 kHz should fall with distance");
+		assertTrue(far[0] > far[6]);
 		assertEquals(HighFrequencyBands.COUNT, near.length);
 	}
 
@@ -22,9 +22,10 @@ class HighFrequencyBandsTest {
 		AcousticMaterial material = new AcousticMaterial("test",
 			0.1, 0.2, 0.8, 0.1, 0.1, 0.1);
 		float[] gains = HighFrequencyBands.materialGains(material);
-		assertEquals(Math.sqrt(0.8), gains[0], 1.0e-6);
-		assertEquals(Math.sqrt(0.2), gains[2], 1.0e-6);
-		assertTrue(gains[0] > gains[2]);
+		assertEquals(Math.sqrt(0.9), gains[0], 1.0e-6);
+		assertEquals(Math.sqrt(0.8), gains[2], 1.0e-6);
+		assertEquals(Math.sqrt(0.2), gains[4], 1.0e-6);
+		assertTrue(gains[0] > gains[4]);
 	}
 
 	@Test
@@ -51,8 +52,8 @@ class HighFrequencyBandsTest {
 			double expected = Math.exp(-alpha[band] * 25.0);
 			assertEquals(expected, gains[band], 1.0e-6);
 		}
-		assertTrue(alpha[5] > alpha[0],
-			"20 kHz must attenuate faster than 1 kHz");
+		assertTrue(alpha[7] > alpha[0],
+			"20 kHz must attenuate faster than 250 Hz");
 	}
 
 	@Test
@@ -61,9 +62,9 @@ class HighFrequencyBandsTest {
 			0.1, 0.2, 0.8, 0.1, 0.1, 0.1);
 		float[] relative = HighFrequencyBands.relativeGains(material, 0.0,
 			20.0, 50.0, 101.325);
-		assertEquals(1.0, relative[0], 1.0e-6);
-		assertEquals(Math.sqrt(0.2 / 0.8), relative[2], 1.0e-6);
-		assertTrue(relative[0] > relative[2],
+		assertEquals(1.0, relative[2], 1.0e-6);
+		assertEquals(Math.sqrt(0.2) / Math.sqrt(0.8), relative[4], 1.0e-6);
+		assertTrue(relative[0] > relative[4],
 			"a high-absorption material must tilt the high band down");
 	}
 }

@@ -88,7 +88,7 @@ class RtLateFieldBinsTest {
 	 * {@code DIR_GRID} is 24.
 	 */
 	@Test
-	void tapsCarrySixBandGainsWhenMaterialsAreProvided() {
+	void tapsCarryEightBandGainsWhenMaterialsAreProvided() {
 		RtLateFieldBins bins = new RtLateFieldBins();
 		bins.add(0, 0.05, 0.0f, 0.0f, -1.0f, 0.2f, 0.8f, 3, 0);
 		bins.finishPass();
@@ -105,8 +105,8 @@ class RtLateFieldBinsTest {
 		RtLateFieldBins bins = new RtLateFieldBins();
 		// Two hits in one bin: power 0.25 with flat bands and power 0.09 with
 		// a strong high-band roll-off. The tilt must follow the power weights.
-		float[] flat = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
-		float[] dark = {1.0f, 0.8f, 0.6f, 0.4f, 0.2f, 0.1f};
+		float[] flat = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+		float[] dark = {1.0f, 0.9f, 0.8f, 0.6f, 0.4f, 0.2f, 0.1f, 0.1f};
 		assertTrue(bins.add(CHANNEL, 0.02, 1.0f, 0.0f, 0.0f, 0.5f, HIGH,
 			ORDER, MATERIAL, 1.0, flat));
 		assertTrue(bins.add(CHANNEL, 0.025, 1.0f, 0.0f, 0.0f, 0.3f, HIGH,
@@ -138,13 +138,13 @@ class RtLateFieldBinsTest {
 		assertEquals(24 * 24, RtLateFieldBins.DIR_BINS);
 		assertEquals(6 * 256 * 576, RtLateFieldBins.BIN_COUNT);
 		assertEquals(2.56, RtLateFieldBins.MAX_DELAY_SECONDS, 1.0e-12);
-		assertEquals(44, RtLateFieldBins.BIN_BYTES);
+		assertEquals(60, RtLateFieldBins.BIN_BYTES);
 		assertEquals((long) RtLateFieldBins.BIN_COUNT
 			* RtLateFieldBins.BIN_BYTES, RtLateFieldBins.BIN_MEMORY_BYTES);
-		assertTrue(RtLateFieldBins.BIN_MEMORY_BYTES <= 40L * 1024 * 1024,
-			"always-on bin arrays must stay under 40 MiB");
-		assertTrue(RtLateFieldBins.BAND_MEMORY_BYTES <= 24L * 1024 * 1024,
-			"the lazy six-band accumulator must stay under 24 MiB");
+		assertTrue(RtLateFieldBins.BIN_MEMORY_BYTES <= 56L * 1024 * 1024,
+			"always-on bin arrays must stay under 56 MiB");
+		assertTrue(RtLateFieldBins.BAND_MEMORY_BYTES <= 36L * 1024 * 1024,
+			"the lazy eight-band accumulator must stay under 36 MiB");
 		double grid32MiB = 6.0 * 256.0 * 1024.0 * RtLateFieldBins.BIN_BYTES
 			/ (1024.0 * 1024.0);
 		assertTrue(grid32MiB > 40.0,

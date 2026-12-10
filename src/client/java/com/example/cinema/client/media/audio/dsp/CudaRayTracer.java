@@ -42,19 +42,36 @@ public final class CudaRayTracer implements AutoCloseable {
 	public record Hit(float delaySeconds, float dirX, float dirY, float dirZ,
 					  float energy, int channel, float gain, int order,
 					  float high, int material, float[] channelGains,
-					  float[] channelDelays, float[] bands) {
+					  float[] channelDelays, float[] bands,
+					  float hitX, float hitY, float hitZ,
+					  float[] speakerGains, float[] speakerDelays) {
 
 		public Hit {
 			bands = bands == null ? null : bands.clone();
+			speakerGains = speakerGains == null ? new float[0]
+				: speakerGains.clone();
+			speakerDelays = speakerDelays == null ? new float[0]
+				: speakerDelays.clone();
 		}
 
-		/** Record without per-band data: bands() stays null. */
+		/** Record without per-band or per-speaker data. */
 		public Hit(float delaySeconds, float dirX, float dirY, float dirZ,
 				   float energy, int channel, float gain, int order,
 				   float high, int material, float[] channelGains,
 				   float[] channelDelays) {
 			this(delaySeconds, dirX, dirY, dirZ, energy, channel, gain, order,
-				high, material, channelGains, channelDelays, null);
+				high, material, channelGains, channelDelays, null,
+				0.0f, 0.0f, 0.0f, null, null);
+		}
+
+		/** Record with band data but without per-speaker data. */
+		public Hit(float delaySeconds, float dirX, float dirY, float dirZ,
+				   float energy, int channel, float gain, int order,
+				   float high, int material, float[] channelGains,
+				   float[] channelDelays, float[] bands) {
+			this(delaySeconds, dirX, dirY, dirZ, energy, channel, gain, order,
+				high, material, channelGains, channelDelays, bands,
+				0.0f, 0.0f, 0.0f, null, null);
 		}
 
 		/** Legacy single-channel record: the winner doubles as the only channel. */
@@ -62,7 +79,8 @@ public final class CudaRayTracer implements AutoCloseable {
 				   float energy, int channel, float gain, int order,
 				   float high, int material) {
 			this(delaySeconds, dirX, dirY, dirZ, energy, channel, gain, order,
-				high, material, null, null);
+				high, material, null, null, null, 0.0f, 0.0f, 0.0f,
+				null, null);
 		}
 
 		/** Amplitude of one speaker channel, 0 when this hit fed no such channel. */
@@ -93,6 +111,27 @@ public final class CudaRayTracer implements AutoCloseable {
 				return 1.0f;
 			}
 			return bands[band];
+		}
+
+		/** True when the tracer emitted per-physical-speaker data. */
+		public boolean hasSpeakerData() {
+			return speakerGains.length > 0;
+		}
+
+		/** Amplitude this hit fed to one physical speaker, 0 when absent. */
+		public float speakerGain(int speaker) {
+			if (speaker < 0 || speaker >= speakerGains.length) {
+				return 0.0f;
+			}
+			return speakerGains[speaker];
+		}
+
+		/** Full listener -> hit -> speaker flight time for one speaker. */
+		public float speakerDelay(int speaker) {
+			if (speaker < 0 || speaker >= speakerDelays.length) {
+				return delaySeconds;
+			}
+			return speakerDelays[speaker];
 		}
 	}
 
@@ -139,6 +178,9 @@ public final class CudaRayTracer implements AutoCloseable {
 	private long dChanDelay;
 	private long dHighOut;
 	private long dOutBands;
+	private long dHit;
+	private long dSpk;
+	private long dSpkDelay;
 	private long dAirAlpha;
 	private long dEdr;
 	private long dSpeakers;
@@ -147,6 +189,7 @@ public final class CudaRayTracer implements AutoCloseable {
 	private int gridCells;
 	private int matBandCount;
 	private int speakerCapacity;
+	private int speakerOutStride;
 	private int outSlots;
 	private int sx;
 	private int sy;
@@ -382,7 +425,7 @@ public final class CudaRayTracer implements AutoCloseable {
 		try {
 			CudaContext.setCurrent();
 			CudaContext.CudaDriver driver = CudaContext.driver();
-			ensureOutput(driver, slots);
+			ensureOutput(driver, slots, count);
 			uploadSpeakers(driver, speakers, count);
 			uploadAirAlpha(driver, airAlpha);
 			long edrBytes = (long) EDR_VALUES * Float.BYTES;
@@ -431,6 +474,10 @@ public final class CudaRayTracer implements AutoCloseable {
 			Memory argEdr = argLong(dEdr);
 			Memory argEdrBins = argInt(EDR_TIME_BINS);
 			Memory argEdrBinSeconds = argFloat(EDR_BIN_SECONDS);
+			Memory argHit = argLong(dHit);
+			Memory argSpk = argLong(dSpk);
+			Memory argSpkDelay = argLong(dSpkDelay);
+			Memory argSpkStride = argInt(speakerOutStride);
 			Memory[] args = {argSolid, argReflect, argScatter, argHighGrid,
 				argMaterialGrid,
 				argSx, argSy,
@@ -440,7 +487,7 @@ public final class CudaRayTracer implements AutoCloseable {
 				argOffset, argMeters, argSpeed, argDelay, argDir, argEnergy,
 				argChan, argChanDelay, argHighOut, argMaterialOut, argMatBand,
 				argMatBandCount, argAirAlpha, argBands, argEdr, argEdrBins,
-				argEdrBinSeconds};
+				argEdrBinSeconds, argHit, argSpk, argSpkDelay, argSpkStride};
 			Memory pointers = pointerTable(args);
 			int grid = (rays + THREADS - 1) / THREADS;
 			CudaContext.check(driver.cuLaunchKernel(CudaContext.rtFunction(),
@@ -457,9 +504,15 @@ public final class CudaRayTracer implements AutoCloseable {
 			Memory hEnergy = new Memory((long) slots * Float.BYTES);
 			Memory hChan = new Memory((long) slots * 6L * Float.BYTES);
 			Memory hChanDelay = new Memory((long) slots * 6L * Float.BYTES);
+			Memory hHit = new Memory((long) slots * 3L * Float.BYTES);
+			Memory hSpk = new Memory((long) slots * speakerOutStride
+				* Float.BYTES);
+			Memory hSpkDelay = new Memory((long) slots * speakerOutStride
+				* Float.BYTES);
 			Memory hHigh = new Memory((long) slots * Float.BYTES);
 			Memory hMaterial = new Memory((long) slots * Integer.BYTES);
-			Memory hBands = new Memory((long) slots * 6L * Float.BYTES);
+			Memory hBands = new Memory((long) slots
+				* HighFrequencyBands.COUNT * Float.BYTES);
 			CudaContext.check(driver.cuMemcpyDtoHV2(hDelay, dDelay,
 				(long) slots * Float.BYTES), "cuMemcpyDtoH(delay)");
 			CudaContext.check(driver.cuMemcpyDtoHV2(hDir, dDir,
@@ -470,12 +523,21 @@ public final class CudaRayTracer implements AutoCloseable {
 				(long) slots * 6L * Float.BYTES), "cuMemcpyDtoH(chan)");
 			CudaContext.check(driver.cuMemcpyDtoHV2(hChanDelay, dChanDelay,
 				(long) slots * 6L * Float.BYTES), "cuMemcpyDtoH(chanDelay)");
+			CudaContext.check(driver.cuMemcpyDtoHV2(hHit, dHit,
+				(long) slots * 3L * Float.BYTES), "cuMemcpyDtoH(hit)");
+			CudaContext.check(driver.cuMemcpyDtoHV2(hSpk, dSpk,
+				(long) slots * speakerOutStride * Float.BYTES),
+				"cuMemcpyDtoH(spk)");
+			CudaContext.check(driver.cuMemcpyDtoHV2(hSpkDelay, dSpkDelay,
+				(long) slots * speakerOutStride * Float.BYTES),
+				"cuMemcpyDtoH(spkDelay)");
 			CudaContext.check(driver.cuMemcpyDtoHV2(hHigh, dHighOut,
 				(long) slots * Float.BYTES), "cuMemcpyDtoH(high)");
 			CudaContext.check(driver.cuMemcpyDtoHV2(hMaterial, dMaterialOut,
 				(long) slots * Integer.BYTES), "cuMemcpyDtoH(material)");
 			CudaContext.check(driver.cuMemcpyDtoHV2(hBands, dOutBands,
-				(long) slots * 6L * Float.BYTES), "cuMemcpyDtoH(bands)");
+				(long) slots * HighFrequencyBands.COUNT * Float.BYTES),
+				"cuMemcpyDtoH(bands)");
 			CudaContext.check(driver.cuMemcpyDtoHV2(hEdr, dEdr, edrBytes),
 				"cuMemcpyDtoH(edr)");
 			float[] delays = hDelay.getFloatArray(0, slots);
@@ -483,32 +545,52 @@ public final class CudaRayTracer implements AutoCloseable {
 			float[] energies = hEnergy.getFloatArray(0, slots);
 			float[] channels = hChan.getFloatArray(0, slots * 6);
 			float[] channelDelays = hChanDelay.getFloatArray(0, slots * 6);
+			float[] hitPositions = hHit.getFloatArray(0, slots * 3);
+			float[] speakerGainsRaw = hSpk.getFloatArray(0,
+				slots * speakerOutStride);
+			float[] speakerDelaysRaw = hSpkDelay.getFloatArray(0,
+				slots * speakerOutStride);
 			float[] highs = hHigh.getFloatArray(0, slots);
 			int[] materials = hMaterial.getIntArray(0, slots);
-			float[] bands = hBands.getFloatArray(0, slots * 6);
+			float[] bands = hBands.getFloatArray(0,
+				slots * HighFrequencyBands.COUNT);
 			for (int i = 0; i < slots; i++) {
 				float[] gains = new float[6];
 				float[] channelDelay = new float[6];
-				float[] hitBands = new float[6];
+				float[] hitBands = new float[HighFrequencyBands.COUNT];
 				float best = 0.0f;
 				int bestChannel = -1;
 				for (int c = 0; c < 6; c++) {
 					float power = channels[i * 6 + c];
 					gains[c] = power;
 					channelDelay[c] = channelDelays[i * 6 + c];
-					hitBands[c] = bands[i * 6 + c];
 					if (power > best) {
 						best = power;
 						bestChannel = c;
 					}
 				}
+				for (int band = 0;
+					 band < HighFrequencyBands.COUNT; band++) {
+					hitBands[band] = bands[
+						i * HighFrequencyBands.COUNT + band];
+				}
 				boolean hasBands = energies[i] > 0.0f;
 				float gain = best > 1.0e-9f ? best : 0.0f;
+				float[] perSpeakerGains = new float[count];
+				float[] perSpeakerDelays = new float[count];
+				for (int s = 0; s < count; s++) {
+					perSpeakerGains[s] = speakerGainsRaw[
+						i * speakerOutStride + s];
+					perSpeakerDelays[s] = speakerDelaysRaw[
+						i * speakerOutStride + s];
+				}
 				hits[i] = new Hit(delays[i], dirs[i * 3], dirs[i * 3 + 1],
 					dirs[i * 3 + 2], energies[i],
 					gain > 0.0f ? bestChannel : -1, gain,
 					(i % bounces) + 1, highs[i], materials[i], gains,
-					channelDelay, hasBands ? hitBands : null);
+					channelDelay, hasBands ? hitBands : null,
+					hitPositions[i * 3], hitPositions[i * 3 + 1],
+					hitPositions[i * 3 + 2], perSpeakerGains, perSpeakerDelays);
 			}
 			return new TraceResult(hits, hEdr.getFloatArray(0, EDR_VALUES));
 		} catch (Throwable t) {
@@ -574,20 +656,28 @@ public final class CudaRayTracer implements AutoCloseable {
 			(long) count * Float.BYTES), "cuMemcpyHtoD(spGain)");
 	}
 
-	private void ensureOutput(CudaContext.CudaDriver driver, int slots) {
-		if (dDelay != 0 && slots <= outSlots) {
+	private void ensureOutput(CudaContext.CudaDriver driver, int slots,
+							  int speakers) {
+		int stride = Math.max(1, speakers);
+		if (dDelay != 0 && slots <= outSlots
+			&& stride <= speakerOutStride) {
 			return;
 		}
 		freeOutput(driver);
 		outSlots = slots;
+		speakerOutStride = stride;
 		dDelay = alloc(driver, (long) slots * Float.BYTES);
 		dDir = alloc(driver, (long) slots * 3L * Float.BYTES);
 		dEnergy = alloc(driver, (long) slots * Float.BYTES);
 		dChan = alloc(driver, (long) slots * 6L * Float.BYTES);
 		dChanDelay = alloc(driver, (long) slots * 6L * Float.BYTES);
+		dHit = alloc(driver, (long) slots * 3L * Float.BYTES);
+		dSpk = alloc(driver, (long) slots * stride * Float.BYTES);
+		dSpkDelay = alloc(driver, (long) slots * stride * Float.BYTES);
 		dHighOut = alloc(driver, (long) slots * Float.BYTES);
 		dMaterialOut = alloc(driver, (long) slots * Integer.BYTES);
-		dOutBands = alloc(driver, (long) slots * 6L * Float.BYTES);
+		dOutBands = alloc(driver, (long) slots
+			* HighFrequencyBands.COUNT * Float.BYTES);
 		dAirAlpha = alloc(driver,
 			(long) HighFrequencyBands.COUNT * Float.BYTES);
 		dEdr = alloc(driver, (long) EDR_VALUES * Float.BYTES);
@@ -690,6 +780,18 @@ public final class CudaRayTracer implements AutoCloseable {
 			driver.cuMemFreeV2(dOutBands);
 			dOutBands = 0;
 		}
+		if (dHit != 0) {
+			driver.cuMemFreeV2(dHit);
+			dHit = 0;
+		}
+		if (dSpk != 0) {
+			driver.cuMemFreeV2(dSpk);
+			dSpk = 0;
+		}
+		if (dSpkDelay != 0) {
+			driver.cuMemFreeV2(dSpkDelay);
+			dSpkDelay = 0;
+		}
 		if (dAirAlpha != 0) {
 			driver.cuMemFreeV2(dAirAlpha);
 			dAirAlpha = 0;
@@ -699,6 +801,7 @@ public final class CudaRayTracer implements AutoCloseable {
 			dEdr = 0;
 		}
 		outSlots = 0;
+		speakerOutStride = 0;
 	}
 
 	private void freeSpeakers(CudaContext.CudaDriver driver) {

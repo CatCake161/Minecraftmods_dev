@@ -36,6 +36,8 @@
 
 #define PI_F 3.14159265358979324f
 #define AIR_EPS 1.0e-3f
+// Octave-ish bands: 250, 500, 1k, 2k, 4k, 8k, 16k, 20k.
+#define BAND_COUNT 8
 // Amplitude normalization modes. Production is NORM_FOUR_PI_OVER_RAYS; the
 // other two are measurement-only (RtLevelCalibrationTest).
 #define NORM_FOUR_PI_OVER_RAYS 0
@@ -186,7 +188,14 @@ extern "C" __global__ void rt_trace(
 	// atomics.
 	float* __restrict__ outEdr,
 	int edrBins,
-	float edrBinSeconds)
+	float edrBinSeconds,
+	// Per-hit last reflection point in world space and the per-speaker NEE
+	// result. Speaker identity is kept separate from the six 5.1 channels so
+	// the host can place a tap on the exact physical speaker that received it.
+	float* __restrict__ outHit,
+	float* __restrict__ outSpk,
+	float* __restrict__ outSpkDelay,
+	int spOutStride)
 {
 	int i = blockIdx.x * blockDim.x + threadIdx.x;
 	if (i >= rayCount) {
@@ -201,10 +210,19 @@ extern "C" __global__ void rt_trace(
 		outEnergy[out] = 0.0f;
 		outHigh[out] = 0.0f;
 		outMaterial[out] = -1;
+		outHit[out * 3 + 0] = 0.0f;
+		outHit[out * 3 + 1] = 0.0f;
+		outHit[out * 3 + 2] = 0.0f;
+		for (int s = 0; s < spOutStride; s++) {
+			outSpk[out * spOutStride + s] = 0.0f;
+			outSpkDelay[out * spOutStride + s] = 0.0f;
+		}
 		for (int c = 0; c < 6; c++) {
 			outChan[out * 6 + c] = 0.0f;
 			outChanDelay[out * 6 + c] = 0.0f;
-			outBands[out * 6 + c] = 0.0f;
+		}
+		for (int k = 0; k < BAND_COUNT; k++) {
+			outBands[out * BAND_COUNT + k] = 0.0f;
 		}
 	}
 
@@ -238,9 +256,9 @@ extern "C" __global__ void rt_trace(
 	// Six-band amplitude transmission of the path so far. Every band follows
 	// the same bounces as the scalar path but with its own material
 	// reflection and air absorption; it never changes the traced direction.
-	float bandEnergy[6];
+	float bandEnergy[BAND_COUNT];
 	#pragma unroll
-	for (int k = 0; k < 6; k++) {
+	for (int k = 0; k < BAND_COUNT; k++) {
 		bandEnergy[k] = 1.0f;
 	}
 	// Amplitude normalization: each ray stands for 4*pi/rayCount of solid
@@ -302,6 +320,9 @@ extern "C" __global__ void rt_trace(
 		outDir[out * 3 + 0] = dDirX;
 		outDir[out * 3 + 1] = dDirY;
 		outDir[out * 3 + 2] = dDirZ;
+		outHit[out * 3 + 0] = hx + ox;
+		outHit[out * 3 + 1] = hy + oy;
+		outHit[out * 3 + 2] = hz + oz;
 		outEnergy[out] = energy;
 		// Average the high-band coefficient over the whole path: the exact
 		// solver averages Tap.fromPath materials, not just the last hit.
@@ -318,12 +339,12 @@ extern "C" __global__ void rt_trace(
 		int bandMaterial = materialId[cell];
 		float invEnergy = 1.0f / energy;
 		#pragma unroll
-		for (int k = 0; k < 6; k++) {
+		for (int k = 0; k < BAND_COUNT; k++) {
 			float reflection = bandMaterial >= 0 && bandMaterial < matBandCount
-				? matBand[bandMaterial * 6 + k] : reflect[cell];
+				? matBand[bandMaterial * BAND_COUNT + k] : reflect[cell];
 			bandEnergy[k] *= reflection
 				* __expf(-airAlpha[k] * segmentMeters);
-			outBands[out * 6 + k] = bandEnergy[k] * invEnergy;
+			outBands[out * BAND_COUNT + k] = bandEnergy[k] * invEnergy;
 		}
 
 		// Next-event estimation: only the diffuse lobe connects to a speaker.
@@ -376,6 +397,15 @@ extern "C" __global__ void rt_trace(
 					/ (PI_F * fmaxf(1.0f, pathMeters)) * ampNorm;
 				outChan[out * 6 + channel] += weight;
 				outChanDelay[out * 6 + channel] += weight * pathSeconds;
+				outSpk[out * spOutStride + s] += weight;
+				outSpkDelay[out * spOutStride + s] += weight * pathSeconds;
+			}
+			// Convert the weighted delay sums into per-speaker mean delays,
+			// then aggregate into the six 5.1 channel slots.
+			for (int s = 0; s < spCount; s++) {
+				float weight = outSpk[out * spOutStride + s];
+				outSpkDelay[out * spOutStride + s] = weight > 0.0f
+					? outSpkDelay[out * spOutStride + s] / weight : 0.0f;
 			}
 			// Convert the weighted delay sums into per-channel mean delays.
 			for (int c = 0; c < 6; c++) {
@@ -398,10 +428,10 @@ extern "C" __global__ void rt_trace(
 						continue;
 					}
 					float power = weight * weight;
-					int base = (c * edrBins + edrBin) * 6;
+					int base = (c * edrBins + edrBin) * BAND_COUNT;
 					#pragma unroll
-					for (int k = 0; k < 6; k++) {
-						float band = outBands[out * 6 + k];
+					for (int k = 0; k < BAND_COUNT; k++) {
+						float band = outBands[out * BAND_COUNT + k];
 						atomicAdd(&outEdr[base + k], power * band * band);
 					}
 				}

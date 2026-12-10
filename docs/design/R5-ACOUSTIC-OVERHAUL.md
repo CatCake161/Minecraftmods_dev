@@ -153,14 +153,44 @@ P0 specular fixes landed on 2026-12-06:
 - `CudaSpecularPath.available()` no longer constructs and closes a solver on
   every reflection update.
 
-Remaining specular work: directivity on GPU and RT NEE, A/B switch
-propagation, tap caps, wall validation, stale docs.
+Remaining specular work: A/B switch propagation, wall validation, stale docs.
 
-- Specular: validate box/image-source parity, remove double distance gain,
-  keep order 1-3 CUDA but reject paths through open interfaces incorrectly.
-- Diffraction: start with a documented edge-diffraction model (BTMS/UTD
-  approximation) driven by the same voxel room; expose on/off and a level
-  trim. It must not be silently mixed into the late tail.
+2026-12-10 early/per-speaker pass:
+- `rt_trace` now returns the last reflection point plus per-physical-speaker
+  gain/delay arrays. `CudaRayTracer.Hit` exposes `speakerGain`, `speakerDelay`
+  and `hitX/Y/Z`.
+- Order 1-2 RT NEE is published as `rtearly:` taps on the early bus, one tap
+  per physical speaker with its own full-path delay. CPU early diffuse remains
+  the fallback until `rtEarlyReady` flips; it is not disabled before a real
+  field exists.
+- `RtLateFieldBins` keeps a dominant-speaker vote and that speaker's exact
+  delay per bin. Late `rt:` taps carry the speaker index and `engineTaps`
+  preserves it as a direct wet point instead of re-panning through VBAP.
+- GPU specular emits its first reflection point; `CudaSpecularPath` accepts a
+  directivity callback and applies the physical-speaker profile to each path.
+  RT early/late taps use the same `rtSpeakerDirectivity` model.
+- `HighFrequencyBands` now carries 250/500 Hz and six higher bands (8 total);
+  the RT kernel and host arrays follow `COUNT` instead of a hard-coded six.
+- The synthetic late tail applies a one-pole low-pass at the configured tail
+  cutoff before the per-band filters.
+
+## 5b. Edge diffraction
+
+Landed 2026-12-10 as an opt-in practical approximation:
+- `EdgeDiffractionSolver` walks the voxel grid from speaker to listener, finds
+  the first blocking cell and searches nearby air cells that touch a solid
+  cell (candidate corners/edges).
+- It keeps the shortest visible source -> edge -> listener path and applies
+  Maekawa single-knife-edge attenuation `10 log10(3 + 20 N)` at 1 kHz.
+- The result is published as its own `diff:` early tap with a 4 kHz damping
+  filter; it never enters the diffuse late bins.
+- Enable with `-Dcinema.audio.diffraction=true`; trim with
+  `-Dcinema.audio.diffractionGainDb=<dB>`. Default is off so the user can A/B
+  it against the specular/RT early field.
+- This is not a full BTMS/UTD edge integral: one edge, scalar broadband
+  attenuation, and no edge material. It is the documented practical
+  approximation the design asked for, not a claim of exact diffraction.
+
 - Directivity: use the existing measured/profile data, apply the complex
   on/off-axis response at the speaker source, and keep a scalar trim separate.
   Do not double-apply directivity in early reflection taps.
@@ -176,9 +206,11 @@ Landed 2026-12-06:
 - CPU early diffuse is restored until an `RtEarlyField` exists (the old
   switch disabled CPU early diffuse before any RT early field was produced).
 
-Still to fix: low-path distance staging, late matrix gain, 1.5 s truncation,
-tail onset at 0 s, no 250/500 Hz late bands, per-speaker RT identity, and
-RT tap density. These change acoustic defaults and need A/B sign-off.
+2026-12-10 fixes: low-path distance staging (live and offline), 2.5 s matrix,
+50 ms onset, 250/500 Hz bands, per-speaker RT identity/delay, RT tap cap and a
+tail low-pass. The matrix gain remains a separate 0 dB trim (`lateMatrixGainDb`)
+so it does not inherit the legacy `wetGainDb`; absolute level still needs an
+ARD A/B before any default change.
 
 - Use ARD low RIR as the reference for decay, band shape and early/late
   overlap.
@@ -205,3 +237,8 @@ RT tap density. These change acoustic defaults and need A/B sign-off.
 | 2026-12-10 | `78e43a9` | review test | multibox rejects a plan above the device interface shared-memory budget |
 | 2026-12-10 | `2470ff2` | RT/late pass | last-hit direction, RT late min order 3, 2.5 s matrix, 50 ms onset, low distance cancellation |
 | 2026-12-10 | `2470ff2` | voxel/limits | fluid and unloaded cells opaque; specular output and host tap caps; live low distance cancellation |
+| 2026-12-10 | `f85cab1` | RtEarlyField | order 1-2 NEE published per physical speaker; CPU diffuse fallback only until ready |
+| 2026-12-10 | `f85cab1` | per-speaker RT | kernel/host per-speaker gain/delay, late-bin dominant speaker, explicit wet point |
+| 2026-12-10 | `f85cab1` | directivity | GPU specular reflection point + profile callback; RT early/late profile gain |
+| 2026-12-10 | `f85cab1` | bands/tail | 8 bands incl. 250/500 Hz; tail one-pole low-pass; 8-band EDR |
+| 2026-12-10 | `f85cab1` | diffraction | opt-in Maekawa edge solver, `diff:` early taps, on/off + dB trim |

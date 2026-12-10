@@ -10,6 +10,7 @@ import com.example.cinema.client.media.audio.acousticfir.CommonAcousticFirProfil
 import com.example.cinema.client.media.audio.acousticfir.CommonAcousticFirService;
 import com.example.cinema.client.media.audio.acousticfir.MaterialReflectionFilter;
 import com.example.cinema.client.media.audio.acoustics.geometry.AcousticVoxelGrid;
+import com.example.cinema.client.media.audio.acoustics.geometry.EdgeDiffractionSolver;
 import com.example.cinema.client.media.audio.acoustics.geometry.ImageSourcePathSolver;
 import com.example.cinema.client.media.audio.acoustics.geometry.ImageSourceSolver;
 import com.example.cinema.client.media.audio.acoustics.geometry.MirrorPlane;
@@ -128,7 +129,14 @@ public final class AvReceiverPlayback {
 	 * Lowest order the kernel emits NEE for. All RT taps then go through the
 	 * same delay/direction aggregation and the same RIR.
 	 */
-	private static final int RT_MIN_ORDER = 3;
+	private static final int RT_MIN_ORDER = 1;
+	private static final int RT_LATE_MIN_ORDER = 3;
+	private static final double RT_EARLY_MAX_DELAY_SECONDS = 0.080;
+	private static final int RT_EARLY_MAX_TAPS = 1_024;
+	private static final boolean DIFFRACTION_ENABLED = Boolean.parseBoolean(
+		System.getProperty("cinema.audio.diffraction", "false"));
+	private static final double DIFFRACTION_GAIN_DB = parseDiffractionGain();
+	private static final int DIFFRACTION_MAX_TAPS = 64;
 	/** RT diffuse is enabled through the same path as the late field. */
 	private static final boolean RT_EARLY_DIFFUSE_ENABLED =
 		Boolean.parseBoolean(System.getProperty(
@@ -264,6 +272,9 @@ public final class AvReceiverPlayback {
 	private List<ReflectionSource> premiumOrder2Sources = List.of();
 	private List<ReflectionSource> specularReflections = List.of();
 	private List<LateReflectionBus.Tap> earlySpecularTaps = List.of();
+	private List<LateReflectionBus.Tap> diffractionTaps = List.of();
+	private List<LateReflectionBus.Tap> rtEarlyTaps = List.of();
+	private boolean rtEarlyReady;
 	private List<LateReflectionBus.Tap> gpuSpecularLateTaps = List.of();
 	private long lastEarlyMatrixRefreshMillis;
 	private List<ReflectionSource> currentReflectionSources = List.of();
@@ -765,6 +776,9 @@ public final class AvReceiverPlayback {
 		currentLateTaps = List.of();
 		rtTailProfile = null;
 		gpuSpecularLateTaps = List.of();
+		diffractionTaps = List.of();
+		rtEarlyTaps = List.of();
+		rtEarlyReady = false;
 		scatterTaps = List.of();
 		diffuseRayTaps = List.of();
 		order2RayTaps = List.of();
@@ -1378,7 +1392,10 @@ public final class AvReceiverPlayback {
 			gpuSpecular = cudaSpecularPath.solve(rtGrid, seeds, listener,
 				gpuSpeakers, roomVersion,
 				(float) Math.min(0.30, lateDelayLimit.maxDelaySeconds(3)),
-				1.0e-5f, temperatureC, humidityPercent, pressureKpa);
+				1.0e-5f, temperatureC, humidityPercent, pressureKpa,
+				(speaker, x, y, z, pathMeters, material) ->
+					rtSpeakerDirectivity(speaker, new Vec3(x, y, z),
+						pathMeters, material, config));
 		}
 		boolean gpuSpecularActive = !gpuSpecular.isEmpty()
 			&& config.lateReverb();
@@ -1539,6 +1556,7 @@ public final class AvReceiverPlayback {
 		}
 		reflectionFilters.keySet().retainAll(currentKeys);
 		earlySpecularTaps = List.copyOf(earlyTaps);
+		diffractionTaps = buildDiffractionTaps(listener, config);
 		// The unified RIR consumes the exact specular taps directly; the
 		// per-source ReflectionSource list remains only as a pre-bake fallback.
 		// A 1.5 s matrix is expensive, so publish early-tap changes at the same
@@ -2073,17 +2091,173 @@ public final class AvReceiverPlayback {
 		}
 	}
 
-	private static boolean rtEarlyDiffuseActive(CinemaClientConfig config) {
-		// There is no RtEarlyField yet. The RT bins contain orders 1-2, so
-		// disabling the CPU producers here would silently remove all early
-		// diffuse energy. Keep the CPU first-order field until a real early
-		// RT field exists.
-		return false;
+	private boolean rtEarlyDiffuseActive(CinemaClientConfig config) {
+		// Only switch off the CPU early-diffuse producers after an actual RT
+		// early field has been published. Until then the CPU field is the
+		// fallback, so an RT failure cannot leave an early-energy hole.
+		return rtEarlyReady && RT_EARLY_DIFFUSE_ENABLED && config != null
+			&& config.lateReverb() && config.rayTracingEnabled();
 	}
 
 	private static boolean lateScatteringEnabled(CinemaClientConfig config) {
 		return config != null && config.lateReverb()
 			&& config.scatteringEnabled();
+	}
+
+	/**
+	 * Converts one order-1/2 RT next-event hit into an early-bus tap. The
+	 * speaker index is the physical speaker that received the NEE ray, so the
+	 * tap keeps its exact path delay and directivity instead of the 5.1 channel
+	 * centroid.
+	 */
+	private LateReflectionBus.Tap rtEarlyTap(CudaRayTracer.Hit hit,
+											 int channel, int speakerIndex,
+											 double tapDelay,
+											 double pathMeters,
+											 double gain,
+											 CinemaClientConfig config) {
+		AcousticMaterial material = materialFor(hit.material());
+		Vec3 reflectionPoint = new Vec3(hit.hitX(), hit.hitY(), hit.hitZ());
+		double directivity = rtSpeakerDirectivity(speakerIndex,
+			reflectionPoint, pathMeters, material, config);
+		double damping = Math.max(2_000.0,
+			12_000.0 - 150.0 * pathMeters);
+		MaterialReflectionFilter filter = config != null
+			&& config.lateMaterialEq() && material != null
+			? MaterialReflectionFilter.of(material,
+				CinemaAudioEngine.SAMPLE_RATE)
+			: MaterialReflectionFilter.FLAT;
+		String key = "rtearly:" + hit.order() + ":" + channel + ":"
+			+ speakerIndex + ":" + Math.round(tapDelay * 1_000.0) + ":"
+			+ Math.round(hit.hitX() * 4.0) + ":"
+			+ Math.round(hit.hitY() * 4.0) + ":"
+			+ Math.round(hit.hitZ() * 4.0);
+		return new LateReflectionBus.Tap(channel, tapDelay,
+			gain * directivity, damping,
+			new float[]{hit.dirX(), hit.dirY(), hit.dirZ()},
+			speakerIndex >= 0 ? new int[]{speakerIndex} : null,
+			speakerIndex >= 0 ? new float[]{1.0f} : null,
+			key, filter, hit.order(), hit.bands());
+	}
+
+	/**
+	 * Physical-speaker directivity at one reflection point. Unknown speaker
+	 * slots degrade to unity so RT remains usable without a speaker profile.
+	 */
+	private double rtSpeakerDirectivity(int speakerIndex,
+										Vec3 reflectionPoint,
+										double pathMeters,
+										AcousticMaterial material,
+										CinemaClientConfig config) {
+		if (speakerIndex < 0 || reflectionPoint == null || config == null
+			|| physicalSpeakerProfiles == null
+			|| speakerIndex >= physicalSpeakerProfiles.length
+			|| physicalSpeakerProfiles[speakerIndex] == null
+			|| physicalSpeakerFronts == null
+			|| speakerIndex >= physicalSpeakerFronts.length
+			|| physicalSpeakerForwards == null
+			|| speakerIndex >= physicalSpeakerForwards.length) {
+			return 1.0;
+		}
+		SpeakerDirectivityService.Angles angles =
+			SpeakerDirectivityService.angles(
+				physicalSpeakerFronts[speakerIndex],
+				physicalSpeakerForwards[speakerIndex], reflectionPoint);
+		SubwooferBand subwoofer = physicalSpeakerSubwoofers != null
+			&& speakerIndex < physicalSpeakerSubwoofers.length
+			? physicalSpeakerSubwoofers[speakerIndex] : null;
+		CommonAcousticFirProfile profile = CommonAcousticFirProfile.reflection(
+			physicalSpeakerProfiles[speakerIndex], angles.horizontal(),
+			angles.vertical(), pathMeters, config.airAbsorption(),
+			config.airTemperatureC(), config.airHumidityPercent(),
+			AirAbsorption.REFERENCE_PRESSURE_KPA, material,
+			OcclusionResult.NONE, subwoofer);
+		return overallGain(profile);
+	}
+
+	/**
+	 * Builds one single-edge diffraction tap per physical speaker whose direct
+	 * segment is blocked. The solver is opt-in via
+	 * {@code -Dcinema.audio.diffraction=true}; the level trim is
+	 * {@code -Dcinema.audio.diffractionGainDb}. These taps use their own
+	 * {@code diff:} keys and never enter the diffuse late bins.
+	 */
+	private List<LateReflectionBus.Tap> buildDiffractionTaps(
+		Vec3 listener, CinemaClientConfig config) {
+		if (!DIFFRACTION_ENABLED || rtGrid == null || listener == null
+			|| physicalSpeakerWorldPositions == null
+			|| physicalSpeakerWorldPositions.length == 0) {
+			return List.of();
+		}
+		double metersPerBlock = Math.max(1.0e-6,
+			AcousticScale.blocksToMeters(1.0));
+		double speed = DirectPropagationDelay.SPEED_OF_SOUND;
+		double maxDelay = Math.min(lateBusMaxDelaySeconds,
+			CinemaAudioEngine.lateBusMaxDelaySeconds());
+		double level = Math.pow(10.0, DIFFRACTION_GAIN_DB / 20.0);
+		List<LateReflectionBus.Tap> taps = new ArrayList<>();
+		for (int speaker = 0; speaker < physicalSpeakerWorldPositions.length;
+			 speaker++) {
+			float[] source = physicalSpeakerWorldPositions[speaker];
+			if (source == null) {
+				continue;
+			}
+			EdgeDiffractionSolver.Path path = EdgeDiffractionSolver.solve(
+				rtGrid, source[0], source[1], source[2], listener.x,
+				listener.y, listener.z, metersPerBlock, speed);
+			if (path == null) {
+				continue;
+			}
+			int channel = physicalSpeakerChannels != null
+				&& speaker < physicalSpeakerChannels.length
+				? physicalSpeakerChannels[speaker] : speaker;
+			if (channel < 0 || channel >= LateReflectionBus.CHANNELS) {
+				continue;
+			}
+			double directMeters = AcousticScale.blocksToMeters(
+				Math.sqrt((source[0] - listener.x)
+					* (source[0] - listener.x)
+					+ (source[1] - listener.y)
+					* (source[1] - listener.y)
+					+ (source[2] - listener.z)
+					* (source[2] - listener.z)));
+			double directDelay = physicalSpeakerDirectDelays != null
+				&& speaker < physicalSpeakerDirectDelays.length
+				? physicalSpeakerDirectDelays[speaker] : 0.0;
+			double tapDelay = (path.pathMeters() - directMeters) / speed
+				+ directDelay;
+			if (!(tapDelay >= 0.0) || tapDelay >= maxDelay) {
+				continue;
+			}
+			double gain = Math.pow(10.0, path.attenuationDb() / 20.0)
+				/ Math.max(1.0, path.pathMeters()) * level;
+			if (speaker < physicalSpeakerGains.length) {
+				gain *= physicalSpeakerGains[speaker];
+			}
+			gain *= rtSpeakerDirectivity(speaker,
+				new Vec3(path.edgeX(), path.edgeY(), path.edgeZ()),
+				path.pathMeters(), null, config);
+			String key = "diff:" + speaker + ":" + channel + ":"
+				+ Math.round(path.edgeX() * 4.0) + ":"
+				+ Math.round(path.edgeY() * 4.0) + ":"
+				+ Math.round(path.edgeZ() * 4.0);
+			taps.add(new LateReflectionBus.Tap(channel, tapDelay, gain,
+				4_000.0, new float[]{path.dirX(), path.dirY(), path.dirZ()},
+				null, null, key, MaterialReflectionFilter.FLAT, 1));
+			if (taps.size() >= DIFFRACTION_MAX_TAPS) {
+				break;
+			}
+		}
+		return List.copyOf(taps);
+	}
+
+	private static double parseDiffractionGain() {
+		try {
+			return Double.parseDouble(System.getProperty(
+				"cinema.audio.diffractionGainDb", "0"));
+		} catch (NumberFormatException e) {
+			return 0.0;
+		}
 	}
 
 	private LateReflectionBus.Tap lateTapFromPath(ReflectionPathTap path,
@@ -2342,7 +2516,10 @@ public final class AvReceiverPlayback {
 			scatterTaps = List.of();
 			currentLateTaps = List.of();
 			rtTailProfile = null;
-				gpuSpecularLateTaps = List.of();
+			gpuSpecularLateTaps = List.of();
+			diffractionTaps = List.of();
+			rtEarlyTaps = List.of();
+			rtEarlyReady = false;
 			publishReflections();
 			engineTaps(currentLateTaps);
 			return;
@@ -2374,7 +2551,10 @@ public final class AvReceiverPlayback {
 			if (!order2Taps.isEmpty() || currentLateTaps.isEmpty()) {
 				currentLateTaps = withScatter(order2Taps);
 				rtTailProfile = null;
-						gpuSpecularLateTaps = List.of();
+				gpuSpecularLateTaps = List.of();
+				diffractionTaps = List.of();
+				rtEarlyTaps = List.of();
+				rtEarlyReady = false;
 				publishReflections();
 				engineTaps(currentLateTaps);
 			}
@@ -2677,6 +2857,9 @@ public final class AvReceiverPlayback {
 		currentLateTaps = withScatter(latePathTaps);
 		rtTailProfile = null;
 		gpuSpecularLateTaps = List.of();
+		diffractionTaps = List.of();
+		rtEarlyTaps = List.of();
+		rtEarlyReady = false;
 		publishReflections();
 		engineTaps(currentLateTaps);
 		latePathBuildActive = false;
@@ -2721,6 +2904,8 @@ public final class AvReceiverPlayback {
 		final int rays;
 		final int bounces;
 		final RtLateFieldBins bins;
+		final int[] speakerIndices;
+		final List<LateReflectionBus.Tap> earlyTaps = new ArrayList<>();
 		final float[] edr = new float[CudaRayTracer.EDR_VALUES];
 		final long startNanos = System.nanoTime();
 		int pass;
@@ -2729,13 +2914,15 @@ public final class AvReceiverPlayback {
 		long traceNanos;
 
 		RtBuild(Vec3 listener, long roomVersion, int passes,
-				int rays, int bounces, RtLateFieldBins bins) {
+				int rays, int bounces, RtLateFieldBins bins,
+				int[] speakerIndices) {
 			this.listener = listener;
 			this.roomVersion = roomVersion;
 			this.passes = passes;
 			this.rays = rays;
 			this.bounces = bounces;
 			this.bins = bins;
+			this.speakerIndices = speakerIndices;
 		}
 	}
 
@@ -2859,6 +3046,26 @@ public final class AvReceiverPlayback {
 		return channelSpeaker;
 	}
 
+	/** Physical indices of the speakers uploaded to the tracer, in order. */
+	private int[] rtSpeakerIndices() {
+		List<Integer> indices = new ArrayList<>(
+			physicalSpeakerWorldPositions.length);
+		for (int i = 0; i < physicalSpeakerWorldPositions.length; i++) {
+			float[] position = physicalSpeakerWorldPositions[i];
+			int channel = physicalSpeakerChannels != null
+				&& i < physicalSpeakerChannels.length
+				? physicalSpeakerChannels[i] : i;
+			if (position != null && channel >= 0) {
+				indices.add(i);
+			}
+		}
+		int[] result = new int[indices.size()];
+		for (int i = 0; i < result.length; i++) {
+			result[i] = indices.get(i);
+		}
+		return result;
+	}
+
 	/**
 	 * Direct-path distance and flight-time offset per 5.1 channel. World
 	 * coordinates give blocks, while the acoustic equations need metres, so
@@ -2915,38 +3122,114 @@ public final class AvReceiverPlayback {
 		double[] directMeters = new double[RtLateFieldBins.CHANNELS];
 		double[] directDelay = new double[RtLateFieldBins.CHANNELS];
 		rtDirectPaths(channelSpeaker, listener, directMeters, directDelay);
+		int[] speakerIndices = build.speakerIndices;
+		double[] speakerMeters = new double[speakerIndices.length];
+		double[] speakerDelay = new double[speakerIndices.length];
+		for (int s = 0; s < speakerIndices.length; s++) {
+			int index = speakerIndices[s];
+			float[] position = physicalSpeakerWorldPositions[index];
+			if (position == null) {
+				continue;
+			}
+			double dx = position[0] - listener.x;
+			double dy = position[1] - listener.y;
+			double dz = position[2] - listener.z;
+			speakerMeters[s] = AcousticScale.blocksToMeters(
+				Math.sqrt(dx * dx + dy * dy + dz * dz));
+			speakerDelay[s] = physicalSpeakerDirectDelays != null
+				&& index < physicalSpeakerDirectDelays.length
+				? physicalSpeakerDirectDelays[index] : 0.0;
+		}
 		double maxDelay = Math.min(lateBusMaxDelaySeconds,
 			CinemaAudioEngine.lateBusMaxDelaySeconds());
 		maxDelay = Math.min(maxDelay, RtLateFieldBins.MAX_DELAY_SECONDS);
+		CinemaClientConfig config = CinemaClientConfig.get();
+		double speed = DirectPropagationDelay.SPEED_OF_SOUND;
 		int connected = 0;
 		for (CudaRayTracer.Hit hit : hits) {
 			if (hit == null || hit.order() < RT_MIN_ORDER) {
 				continue;
 			}
 			boolean added = false;
-			for (int channel = 0; channel < RtLateFieldBins.CHANNELS;
-				 channel++) {
-				float gain = hit.channelGain(channel);
-				if (!(gain > 1.0e-9f) || !Float.isFinite(gain)) {
-					continue;
+			if (hit.hasSpeakerData() && speakerIndices.length > 0) {
+				double hitDx = hit.hitX() - listener.x;
+				double hitDy = hit.hitY() - listener.y;
+				double hitDz = hit.hitZ() - listener.z;
+				double hitBlocks = Math.sqrt(hitDx * hitDx + hitDy * hitDy
+					+ hitDz * hitDz);
+				int speakerCount = Math.min(hit.speakerGains().length,
+					speakerIndices.length);
+				for (int s = 0; s < speakerCount; s++) {
+					float gain = hit.speakerGain(s);
+					if (!(gain > 1.0e-9f) || !Float.isFinite(gain)) {
+						continue;
+					}
+					int physical = speakerIndices[s];
+					int channel = physicalSpeakerChannels != null
+						&& physical < physicalSpeakerChannels.length
+						? physicalSpeakerChannels[physical] : physical;
+					if (channel < 0 || channel >= RtLateFieldBins.CHANNELS) {
+						continue;
+					}
+					double pathMeters = hit.speakerDelay(s) * speed;
+					double tapDelay = (pathMeters - speakerMeters[s]) / speed
+						+ speakerDelay[s];
+					if (!(tapDelay >= 0.0) || tapDelay >= maxDelay) {
+						continue;
+					}
+					if (hit.order() < RT_LATE_MIN_ORDER) {
+						if (tapDelay <= RT_EARLY_MAX_DELAY_SECONDS) {
+							double speakerTrim = physical
+								< physicalSpeakerGains.length
+								? physicalSpeakerGains[physical] : 1.0;
+							build.earlyTaps.add(rtEarlyTap(hit, channel,
+								physical, tapDelay, pathMeters,
+								gain * speakerTrim, config));
+							added = true;
+						}
+						continue;
+					}
+					if (build.bins.add(channel, tapDelay, hit.dirX(),
+						hit.dirY(), hit.dirZ(), gain, hit.high(),
+						hit.order(), hit.material(),
+						materialScatter(hit.material()), hit.bands(),
+						physical, tapDelay, hitBlocks)) {
+						added = true;
+					}
 				}
-				// channelDelay already includes hit -> speaker, so this is the
-				// complete path in metres.
-				double pathMeters = hit.channelDelay(channel)
-					* DirectPropagationDelay.SPEED_OF_SOUND;
-				// Same convention as lateTapFromPath: excess delay over the
-				// direct path, plus the mod's direct flight-time offset.
-				double tapDelay = (pathMeters - directMeters[channel])
-					/ DirectPropagationDelay.SPEED_OF_SOUND
-					+ directDelay[channel];
-				if (!(tapDelay >= 0.0) || tapDelay >= maxDelay) {
-					continue;
-				}
-				if (build.bins.add(channel, tapDelay, hit.dirX(), hit.dirY(),
-					hit.dirZ(), gain, hit.high(), hit.order(),
-					hit.material(), materialScatter(hit.material()),
-					hit.bands())) {
-					added = true;
+			} else {
+				for (int channel = 0; channel < RtLateFieldBins.CHANNELS;
+					 channel++) {
+					float gain = hit.channelGain(channel);
+					if (!(gain > 1.0e-9f) || !Float.isFinite(gain)) {
+						continue;
+					}
+					double pathMeters = hit.channelDelay(channel) * speed;
+					double tapDelay = (pathMeters - directMeters[channel])
+						/ speed + directDelay[channel];
+					if (!(tapDelay >= 0.0) || tapDelay >= maxDelay) {
+						continue;
+					}
+					if (hit.order() < RT_LATE_MIN_ORDER) {
+						if (tapDelay <= RT_EARLY_MAX_DELAY_SECONDS) {
+							int speaker = channel < channelSpeaker.length
+								? channelSpeaker[channel] : -1;
+							double speakerTrim = speaker >= 0
+								&& speaker < physicalSpeakerGains.length
+								? physicalSpeakerGains[speaker] : 1.0;
+							build.earlyTaps.add(rtEarlyTap(hit, channel,
+								speaker, tapDelay, pathMeters,
+								gain * speakerTrim, config));
+							added = true;
+						}
+						continue;
+					}
+					if (build.bins.add(channel, tapDelay, hit.dirX(),
+						hit.dirY(), hit.dirZ(), gain, hit.high(),
+						hit.order(), hit.material(),
+						materialScatter(hit.material()), hit.bands())) {
+						added = true;
+					}
 				}
 			}
 			if (added) {
@@ -3051,7 +3334,8 @@ public final class AvReceiverPlayback {
 				}
 				rtBins.reset();
 				rtBuild = new RtBuild(listener,
-					lastReflectionRoomVersion, passes, rays, bounces, rtBins);
+					lastReflectionRoomVersion, passes, rays, bounces, rtBins,
+					rtSpeakerIndices());
 			}
 			RtBuild build = rtBuild;
 			build.gridNanos += gridNanos;
@@ -3107,29 +3391,44 @@ public final class AvReceiverPlayback {
 			double temperatureC = config.airTemperatureC();
 			double humidityPercent = config.airHumidityPercent();
 			double pressureKpa = AirAbsorption.REFERENCE_PRESSURE_KPA;
-			// Order-1/2 diffuse NEE is published as early reflections before
+			// Order-1/2 diffuse NEE is published as a real early field before
 			// the late bins are inspected, so it survives an empty late field.
 			publishReflections();
+			if (build.earlyTaps.size() > RT_EARLY_MAX_TAPS) {
+				build.earlyTaps.sort(java.util.Comparator.comparingDouble(
+					(LateReflectionBus.Tap tap) -> tap.gain()).reversed());
+				rtEarlyTaps = List.copyOf(build.earlyTaps.subList(0,
+					RT_EARLY_MAX_TAPS));
+			} else {
+				rtEarlyTaps = List.copyOf(build.earlyTaps);
+			}
+			rtEarlyReady = !rtEarlyTaps.isEmpty();
 			List<RtLateFieldBins.BinTap> binTaps = build.bins.taps(0.0,
 				rtGrid == null ? null : rtGrid.materials,
 				temperatureC, humidityPercent, pressureKpa);
-			if (binTaps.isEmpty()) {
+			if (binTaps.isEmpty() && rtEarlyTaps.isEmpty()) {
 				rtBuild = null;
 				return false;
 			}
 			binTaps.sort(java.util.Comparator.comparingDouble(
 				RtLateFieldBins.BinTap::gain).reversed());
 			List<LateReflectionBus.Tap> candidates = new ArrayList<>();
+			double speed = DirectPropagationDelay.SPEED_OF_SOUND;
 			for (RtLateFieldBins.BinTap bin : binTaps) {
 				int channel = bin.channel();
-				int speakerIndex = channel;
-				if (channel >= 0 && channel < channelSpeaker.length) {
-					speakerIndex = channelSpeaker[channel];
+				int speakerIndex = bin.speaker();
+				if (speakerIndex < 0) {
+					speakerIndex = channel;
+					if (channel >= 0 && channel < channelSpeaker.length) {
+						speakerIndex = channelSpeaker[channel];
+					}
 				}
 				float[] world = {bin.direction()[0], bin.direction()[1],
 					bin.direction()[2]};
 				float[] local = frame.toLocalDirection(world);
-				double tapDelay = bin.delaySeconds();
+				double tapDelay = bin.speaker() >= 0
+					&& bin.speakerDelaySeconds() > 0.0
+					? bin.speakerDelaySeconds() : bin.delaySeconds();
 				String key = "rt:" + channel + ":"
 					+ Math.round(tapDelay * 1_000.0) + ":"
 					+ Math.round(local[0] * 20.0) + ":"
@@ -3140,11 +3439,25 @@ public final class AvReceiverPlayback {
 				AcousticMaterial material = materialFor(bin.material());
 				// The bin delay is listener-relative; recover the travelled
 				// path in metres, then convert to blocks for world geometry.
-				double pathMeters = (tapDelay - directDelay[channel])
-					* DirectPropagationDelay.SPEED_OF_SOUND
-					+ directMeters[channel];
+				double pathMeters;
+				if (bin.speaker() >= 0
+					&& bin.speakerDelaySeconds() > 0.0) {
+					pathMeters = bin.speakerDelaySeconds() * speed;
+				} else {
+					pathMeters = (tapDelay - directDelay[channel]) * speed
+						+ directMeters[channel];
+				}
 				pathMeters = Math.max(0.0, pathMeters);
-				double gain = bin.gain();
+				double directivity = 1.0;
+				if (bin.speaker() >= 0 && bin.hitDistanceBlocks() > 0.0) {
+					Vec3 reflectionPoint = new Vec3(
+						listener.x + world[0] * bin.hitDistanceBlocks(),
+						listener.y + world[1] * bin.hitDistanceBlocks(),
+						listener.z + world[2] * bin.hitDistanceBlocks());
+					directivity = rtSpeakerDirectivity(bin.speaker(),
+						reflectionPoint, pathMeters, material, config);
+				}
+				double gain = bin.gain() * directivity;
 				if (speakerIndex >= 0
 					&& speakerIndex < physicalSpeakerGains.length) {
 					gain *= physicalSpeakerGains[speakerIndex];
@@ -3161,10 +3474,12 @@ public final class AvReceiverPlayback {
 				// Pan weights are assigned once in engineTaps() via the wet
 				// layout; passing null avoids a duplicate Vbap.pan here.
 				candidates.add(new LateReflectionBus.Tap(channel, tapDelay, gain,
-					damping, world, null, null, key,
+					damping, world,
+					bin.speaker() >= 0 ? new int[]{bin.speaker()} : null,
+					bin.speaker() >= 0 ? new float[]{1.0f} : null, key,
 					filter, Math.min(4, bin.order()), bin.bands()));
 			}
-			if (candidates.isEmpty()) {
+			if (candidates.isEmpty() && rtEarlyTaps.isEmpty()) {
 				rtBuild = null;
 				return false;
 			}
@@ -3378,11 +3693,13 @@ public final class AvReceiverPlayback {
 			}
 		}
 		if (scatterTaps.isEmpty() && earlySpecularTaps.isEmpty()
+			&& diffractionTaps.isEmpty() && rtEarlyTaps.isEmpty()
 			&& gpuSpecularLateTaps.isEmpty() && !hasScatter) {
 			return source;
 		}
 		List<LateReflectionBus.Tap> merged = new ArrayList<>(
 			source.size() + scatterTaps.size() + earlySpecularTaps.size()
+				+ diffractionTaps.size() + rtEarlyTaps.size()
 				+ gpuSpecularLateTaps.size());
 		for (LateReflectionBus.Tap tap : source) {
 			if (!isScatterTap(tap)) {
@@ -3391,6 +3708,8 @@ public final class AvReceiverPlayback {
 		}
 		merged.addAll(scatterTaps);
 		merged.addAll(earlySpecularTaps);
+		merged.addAll(diffractionTaps);
+		merged.addAll(rtEarlyTaps);
 		merged.addAll(gpuSpecularLateTaps);
 		return List.copyOf(merged);
 	}
@@ -3398,8 +3717,10 @@ public final class AvReceiverPlayback {
 	private static boolean isScatterTap(LateReflectionBus.Tap tap) {
 		return tap.key().startsWith("scatter:")
 			|| tap.key().startsWith("diffuse:")
+			|| tap.key().startsWith("diff:")
 			|| tap.key().startsWith("early:")
 			|| tap.key().startsWith("spec:")
+			|| tap.key().startsWith("rtearly:")
 			|| tap.key().startsWith("rtdiff:");
 	}
 
@@ -3475,6 +3796,20 @@ public final class AvReceiverPlayback {
 				continue;
 			}
 			boolean directional = isDirectional(tap.direction());
+			// RT taps carry the exact physical speaker that received the ray.
+			// Keep that identity instead of re-panning them through VBAP.
+			if ((tap.key().startsWith("rt:")
+				|| tap.key().startsWith("rtearly:"))
+				&& tap.outputChannels().length == 1
+				&& tap.outputWeights().length == 1
+				&& tap.outputWeights()[0] > 0.999f) {
+				int point = layout.pointForSource(tap.outputChannels()[0]);
+				if (point >= 0 && layout.isActive(point)) {
+					rendered.add(tap.withOutput(new int[]{point},
+						new float[]{1.0f}));
+					continue;
+				}
+			}
 			// Taps store world-space directions; VBAP consumes listener space.
 			// A rigid listener rotation keeps every pan weight identical, so
 			// this conversion only happens when the tap set is (re)built.
