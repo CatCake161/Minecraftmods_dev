@@ -250,3 +250,4 @@ the gain staging itself.
 | 2026-12-10 | `af08c7f` | bands/tail | 8 bands incl. 250/500 Hz; tail one-pole low-pass; 8-band EDR |
 | 2026-12-10 | `af08c7f` | diffraction | opt-in Maekawa edge solver, `diff:` early taps, on/off + dB trim |
 | 2026-12-10 | `5a496fa` | test evidence | 72 suites / 368 tests, 0 failures; `RayTraceGoldenRoomTest` 9, `CudaSpecularSolverTest` 5, `RtLateFieldBinsTest` 9, `EdgeDiffractionSolverTest` 3, `LateMatrixAbsoluteGainTest` 3 |
+| 2026-12-10 | `6775629` | in-game multibox | world `spike`: chat `2 box(es)`, log `ARD multi-box source 1/2 solved (2 boxes)` and `2/2`; no single-box fallback |
