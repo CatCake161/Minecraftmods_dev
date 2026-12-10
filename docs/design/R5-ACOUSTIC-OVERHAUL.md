@@ -75,7 +75,9 @@ available as fallbacks until each replacement passes parity and in-game A/B.
   interface faces.
 - `ArdMultiBoxCudaSolver` runs the validated per-step GPU interface kernels
   with dynamic shared memory; `ard_multibox.ptx` was rebuilt with the 13.4
-  compiler for the installed driver.
+  compiler for the installed driver. Plans whose interface shared-memory
+  requirement exceeds the device limit are rejected before launch instead of
+  destroying the ARD context.
 - `ArdMultiBoxWaveRirSolver` solves the low set at 4 kHz, normalizes the set
   to `NATIVE_PEAK`, and linearly resamples to 48 kHz for the R3 path.
 - `/cinema_rir low ard` uses multibox only when the plan has more than one
@@ -93,8 +95,10 @@ Known limits at this checkpoint:
 
 Landed 2026-12-06:
 - `AcousticVoxelGrid.connectedAirOnly(listener)` seals air outside the
-  listener-connected region as solid before RT/specular upload. This stops
-  rays from entering adjacent rooms through doorways inside the RT margin.
+  listener-connected region as solid before RT/specular upload. The seal has
+  `reflect=0`/`scatter=0`, so it absorbs rather than becoming a perfect
+  mirror. This stops rays from entering adjacent rooms through doorways inside
+  the RT margin.
 - `AcousticRoom.acousticMin/Max` are the union of the ray box and fill, so a
   fill that stops at furniture no longer shrinks the modal/RT bounds.
 - RT grid material lookup now uses the same voxel indexing everywhere.
@@ -129,8 +133,16 @@ P0 specular fixes landed on 2026-12-06:
 - the upload cache keys on a plane/material/speaker fingerprint.
 - horizontal directivity sign is fixed and covered by a test.
 
-Remaining specular work: per-speaker tap identity/timing, directivity on GPU
-and RT NEE, A/B switch propagation, tap caps, wall validation, stale docs.
+2026-12-10 review fixes:
+- `rt_specular.cu` now emits the speaker index; `CudaSpecularSolver.Tap`
+  carries it and `CudaSpecularPath` uses that speaker for path length,
+  direct-flight delay and the bus key. Duplicate-channel speakers no longer
+  collapse onto the first speaker's timing/key.
+- `CudaSpecularPath.available()` no longer constructs and closes a solver on
+  every reflection update.
+
+Remaining specular work: directivity on GPU and RT NEE, A/B switch
+propagation, tap caps, wall validation, stale docs.
 
 - Specular: validate box/image-source parity, remove double distance gain,
   keep order 1-3 CUDA but reject paths through open interfaces incorrectly.
@@ -177,3 +189,4 @@ RT tap density. These change acoustic defaults and need A/B sign-off.
 | 2026-12-06 | pending | specular timing | GPU specular adds per-channel direct-flight delay |
 | 2026-12-06 | pending | late reverb | removed duplicate RT-tap bake; empty bake no longer marks the matrix ready |
 | 2026-12-06 | pending | RT state | GPU specular now publishes the mirror-state transition so RT accumulation can restart; disabled with late reverb off |
+| 2026-12-10 | `bd8d727` | review fixes | sealed cells absorb (not perfect mirrors); kernel emits speaker index; GPU specular uses per-speaker timing/key; RT failure latch preserved; shared-memory precheck; availability check no longer creates/closes a solver |

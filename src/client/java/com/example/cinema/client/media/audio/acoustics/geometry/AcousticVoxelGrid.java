@@ -138,7 +138,10 @@ public final class AcousticVoxelGrid {
 		for (int i = 0; i < nextSolid.length; i++) {
 			if (nextSolid[i] == 0 && !visited[i]) {
 				nextSolid[i] = 1;
-				nextReflect[i] = 1.0f;
+				// This is a seal, not a real wall. A perfect reflector here
+				// would create false late energy from the neighbouring room;
+				// zero reflection makes the RT ray die on the first contact.
+				nextReflect[i] = 0.0f;
 				nextScatter[i] = 0.0f;
 				nextHigh[i] = 0.0f;
 				nextMaterial[i] = -1;

@@ -33,6 +33,8 @@ class AcousticVoxelGridTest {
 		assertEquals(0, connected.solid[index(1, 1, 1, nx, ny)]);
 		assertEquals(1, connected.solid[index(3, 1, 1, nx, ny)]);
 		assertEquals(1, connected.solid[index(4, 2, 2, nx, ny)]);
+		assertEquals(0.0f, connected.reflect[index(3, 1, 1, nx, ny)]);
+		assertEquals(0.0f, connected.scatter[index(3, 1, 1, nx, ny)]);
 		// The source grid is immutable from the caller's point of view.
 		assertEquals(0, grid.solid[index(3, 1, 1, nx, ny)]);
 	}

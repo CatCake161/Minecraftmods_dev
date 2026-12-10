@@ -142,6 +142,35 @@ class CudaSpecularSolverTest {
 	}
 
 	@Test
+	void reportsSpeakerIndexForDuplicateChannels() {
+		CudaSpecularSolver solver = new CudaSpecularSolver();
+		try {
+			Assumptions.assumeTrue(CudaSpecularSolver.available(),
+				"CUDA specular solver unavailable");
+			Room room = box(8, 6, 10);
+			assertTrue(solver.upload(room.grid, room.gpuPlanes,
+				List.of(MATERIAL), List.of(
+					new CudaSpecularSolver.Speaker(2.0f, 1.5f, 3.0f, 0,
+						1.0f),
+					new CudaSpecularSolver.Speaker(5.0f, 1.5f, 3.0f, 0,
+						1.0f)), 3L), "room must upload");
+			CudaSpecularSolver.Result result = solver.solve(3.0f, 1.6f,
+				4.0f, 2, 1.0f, 0.0f, 0.0f);
+			assertNotNull(result);
+			boolean speaker0 = false;
+			boolean speaker1 = false;
+			for (CudaSpecularSolver.Tap tap : result.taps()) {
+				speaker0 |= tap.speaker() == 0;
+				speaker1 |= tap.speaker() == 1;
+			}
+			assertTrue(speaker0, "first speaker must be identified");
+			assertTrue(speaker1, "second speaker must be identified");
+		} finally {
+			solver.close();
+		}
+	}
+
+	@Test
 	void sequenceCapTruncatesCatalogAndReportsWarning() {
 		CudaSpecularSolver solver = CudaSpecularSolver.withSequenceLimit(20);
 		try {

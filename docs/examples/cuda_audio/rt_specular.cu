@@ -176,6 +176,7 @@ struct SpecularScene {
 	float* outDir;
 	int* outOrder;
 	int* outChannel;
+	int* outSpeaker;
 	int* outSeq;
 	int* outCount;
 	int capacity;
@@ -305,9 +306,9 @@ __device__ __forceinline__ bool legClear(const SpecularScene& sc,
 }
 
 __device__ __forceinline__ void emitTap(const SpecularScene& sc, int channel,
-										float delay, float dirX, float dirY,
-										float dirZ, float gain, int order,
-										int sequence)
+										int speaker, float delay, float dirX,
+										float dirY, float dirZ, float gain,
+										int order, int sequence)
 {
 	const int slot = atomicAdd(sc.outCount, 1);
 	if (slot >= sc.capacity) {
@@ -320,6 +321,7 @@ __device__ __forceinline__ void emitTap(const SpecularScene& sc, int channel,
 	sc.outDir[slot * 3 + 2] = dirZ;
 	sc.outOrder[slot] = order;
 	sc.outChannel[slot] = channel;
+	sc.outSpeaker[slot] = speaker;
 	sc.outSeq[slot] = sequence;
 }
 
@@ -528,8 +530,9 @@ __device__ __forceinline__ void solveSequence(const SpecularScene& sc,
 	if (length < 1.0e-6f) {
 		return;
 	}
-	emitTap(sc, channel, relativeSeconds + sc.directDelay, dirX / length,
-		dirY / length, dirZ / length, tapGain, ORDER, sequence);
+	emitTap(sc, channel, speaker, relativeSeconds + sc.directDelay,
+		dirX / length, dirY / length, dirZ / length, tapGain, ORDER,
+		sequence);
 }
 
 extern "C" __global__ void rt_specular(
@@ -562,6 +565,7 @@ extern "C" __global__ void rt_specular(
 	float* __restrict__ outDir,
 	int* __restrict__ outOrder,
 	int* __restrict__ outChannel,
+	int* __restrict__ outSpeaker,
 	int* __restrict__ outSeq,
 	int* __restrict__ outCount,
 	int capacity)
@@ -609,6 +613,7 @@ extern "C" __global__ void rt_specular(
 	sc.outDir = outDir;
 	sc.outOrder = outOrder;
 	sc.outChannel = outChannel;
+	sc.outSpeaker = outSpeaker;
 	sc.outSeq = outSeq;
 	sc.outCount = outCount;
 	sc.capacity = capacity;

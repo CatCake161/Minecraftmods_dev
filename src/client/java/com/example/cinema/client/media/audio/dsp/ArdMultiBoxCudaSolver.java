@@ -45,6 +45,7 @@ public final class ArdMultiBoxCudaSolver {
 	private static Pointer projectZ;
 	private static boolean tried;
 	private static boolean ready;
+	private static int maxDynamicShared;
 
 	private ArdMultiBoxCudaSolver() {
 	}
@@ -72,6 +73,7 @@ public final class ArdMultiBoxCudaSolver {
 		if (!ensure()) {
 			throw new IllegalStateException("CUDA multi-box ARD unavailable");
 		}
+		validateSharedMemory(plan, models);
 		int steps = Math.max(1, (int) Math.round(lengthSeconds * sampleRate));
 		GPU.lock();
 		boolean ok = false;
@@ -145,6 +147,7 @@ public final class ArdMultiBoxCudaSolver {
 						ATTR_MAX_DYNAMIC_SHARED, shared),
 						"cuFuncSetAttribute(ard-mb)");
 				}
+				maxDynamicShared = shared;
 				CinemaLog.info(CinemaLog.AUDIO,
 					"CUDA multi-box ARD dynamic shared: {} bytes", shared);
 				context = ctx.getValue();
@@ -326,6 +329,33 @@ public final class ArdMultiBoxCudaSolver {
 			case Y -> new int[]{box.model.nx(), box.model.nz()};
 			case Z -> new int[]{box.model.nx(), box.model.ny()};
 		};
+	}
+
+	private static int[] tangential(ArdBoxModel model, ArdBoxPlan.Axis axis) {
+		return switch (axis) {
+			case X -> new int[]{model.ny(), model.nz()};
+			case Y -> new int[]{model.nx(), model.nz()};
+			case Z -> new int[]{model.nx(), model.ny()};
+		};
+	}
+
+	private static void validateSharedMemory(ArdBoxPlan plan,
+											 List<ArdBoxModel> models) {
+		int required = 0;
+		for (ArdBoxPlan.Interface face : plan.interfaces()) {
+			for (int index : new int[]{face.a(), face.b()}) {
+				int[] dims = tangential(models.get(index), face.axis());
+				int eval = 12 * dims[0] * dims[1] * 4;
+				int project = 6 * dims[0] * dims[1] * 4;
+				required = Math.max(required, Math.max(eval, project));
+			}
+		}
+		if (required > maxDynamicShared) {
+			throw new IllegalArgumentException(String.format(
+				java.util.Locale.ROOT,
+				"multi-box plan needs %d dynamic shared bytes, device max %d",
+				required, maxDynamicShared));
+		}
 	}
 
 	private static GpuBox uploadBox(ArdBoxPlan plan, ArdBoxPlan.Box box,

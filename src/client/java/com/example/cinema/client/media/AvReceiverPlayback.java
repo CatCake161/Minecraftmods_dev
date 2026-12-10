@@ -1547,8 +1547,9 @@ public final class AvReceiverPlayback {
 		if (gpuSpecularActive && publishedOrder < PUBLISHED_ORDER_MIRROR) {
 			// GPU specular owns order 2-3 in this update, so it must satisfy the
 			// state transition that the CPU order-2 publish normally provides.
+			// Do not clear rtGridFailed here: a grid that is too large or failed
+			// to build must stay latched until a real room rebuild succeeds.
 			publishedOrder = PUBLISHED_ORDER_MIRROR;
-			rtGridFailed = false;
 		}
 		long matrixNow = System.currentTimeMillis();
 		if (matrixNow - lastEarlyMatrixRefreshMillis >= 750L) {

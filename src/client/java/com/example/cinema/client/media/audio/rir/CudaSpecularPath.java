@@ -26,12 +26,9 @@ public final class CudaSpecularPath implements AutoCloseable {
 
 	/** True when the opt-in switch is on and the CUDA path is usable. */
 	public static boolean available() {
-		CudaSpecularSolver candidate = CudaSpecularSolver.createIfEnabled();
-		if (candidate == null) {
-			return false;
-		}
-		candidate.close();
-		return true;
+		return Boolean.parseBoolean(System.getProperty(
+			CudaSpecularSolver.ENABLED_PROPERTY, "false"))
+			&& CudaSpecularSolver.available();
 	}
 
 	/**
@@ -98,7 +95,7 @@ public final class CudaSpecularPath implements AutoCloseable {
 				.HighFrequencyBands.relativeGains(material, pathMeters,
 					temperatureC, humidityPercent, pressureKpa);
 			String key = "spec:" + tap.order() + ":" + tap.sequence()
-				+ ":" + tap.channel();
+				+ ":" + tap.speaker() + ":" + tap.channel();
 			taps.add(new LateReflectionBus.Tap(tap.channel(),
 				tap.delaySeconds() + directDelay, tap.gain(), damping,
 				new float[]{tap.dirX(), tap.dirY(), tap.dirZ()},
@@ -199,12 +196,9 @@ public final class CudaSpecularPath implements AutoCloseable {
 	private static CudaSpecularSolver.Speaker speakerFor(
 		CudaSpecularSolver.Tap tap,
 		List<CudaSpecularSolver.Speaker> speakers) {
-		for (CudaSpecularSolver.Speaker candidate : speakers) {
-			if (candidate.channel() == tap.channel()) {
-				return candidate;
-			}
-		}
-		return null;
+		int index = tap.speaker();
+		return index >= 0 && index < speakers.size()
+			? speakers.get(index) : null;
 	}
 
 	private static double directMeters(CudaSpecularSolver.Speaker speaker,

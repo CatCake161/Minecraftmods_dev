@@ -77,8 +77,9 @@ public final class CudaSpecularSolver implements AutoCloseable {
 	 * One surviving path. {@code sequence} indexes the host catalog, so
 	 * {@link #sequenceKey(int)} reconstructs the CPU path key.
 	 */
-	public record Tap(int channel, float delaySeconds, float dirX, float dirY,
-					  float dirZ, float gain, int order, int sequence) {
+	public record Tap(int channel, int speaker, float delaySeconds, float dirX,
+					  float dirY, float dirZ, float gain, int order,
+					  int sequence) {
 	}
 
 	/**
@@ -117,6 +118,7 @@ public final class CudaSpecularSolver implements AutoCloseable {
 	private long dOutDir;
 	private long dOutOrder;
 	private long dOutChannel;
+	private long dOutSpeaker;
 	private long dOutSeq;
 	private long dOutCount;
 
@@ -365,6 +367,7 @@ public final class CudaSpecularSolver implements AutoCloseable {
 			Memory argOutDir = argLong(dOutDir);
 			Memory argOutOrder = argLong(dOutOrder);
 			Memory argOutChannel = argLong(dOutChannel);
+			Memory argOutSpeaker = argLong(dOutSpeaker);
 			Memory argOutSeq = argLong(dOutSeq);
 			Memory argOutCount = argLong(dOutCount);
 			Memory argCapacity = argInt((int) capacity);
@@ -375,8 +378,8 @@ public final class CudaSpecularSolver implements AutoCloseable {
 				argSpGain, argSpCount, argMaxOrder, argSeqOrder, argSeqPlanes,
 				argSeqCount, argMaxDelay, argMinGain, argDirectDelay,
 				argMeters, argSpeed, argOutDelay, argOutGain, argOutDir,
-				argOutOrder, argOutChannel, argOutSeq, argOutCount,
-				argCapacity};
+				argOutOrder, argOutChannel, argOutSpeaker, argOutSeq,
+				argOutCount, argCapacity};
 			Memory pointers = pointerTable(args);
 			int grid = (sequences + THREADS - 1) / THREADS;
 			CudaContext.check(driver.cuLaunchKernel(
@@ -401,6 +404,7 @@ public final class CudaSpecularSolver implements AutoCloseable {
 			Memory hDir = new Memory((long) count * 3L * Float.BYTES);
 			Memory hOrder = new Memory((long) count * Integer.BYTES);
 			Memory hChannel = new Memory((long) count * Integer.BYTES);
+			Memory hSpeaker = new Memory((long) count * Integer.BYTES);
 			Memory hSeq = new Memory((long) count * Integer.BYTES);
 			CudaContext.check(driver.cuMemcpyDtoHV2(hDelay, dOutDelay,
 				(long) count * Float.BYTES), "cuMemcpyDtoH(delay)");
@@ -412,6 +416,8 @@ public final class CudaSpecularSolver implements AutoCloseable {
 				(long) count * Integer.BYTES), "cuMemcpyDtoH(order)");
 			CudaContext.check(driver.cuMemcpyDtoHV2(hChannel, dOutChannel,
 				(long) count * Integer.BYTES), "cuMemcpyDtoH(channel)");
+			CudaContext.check(driver.cuMemcpyDtoHV2(hSpeaker, dOutSpeaker,
+				(long) count * Integer.BYTES), "cuMemcpyDtoH(speaker)");
 			CudaContext.check(driver.cuMemcpyDtoHV2(hSeq, dOutSeq,
 				(long) count * Integer.BYTES), "cuMemcpyDtoH(seq)");
 			float[] delays = hDelay.getFloatArray(0, count);
@@ -419,12 +425,13 @@ public final class CudaSpecularSolver implements AutoCloseable {
 			float[] dirs = hDir.getFloatArray(0, count * 3);
 			int[] orders = hOrder.getIntArray(0, count);
 			int[] channels = hChannel.getIntArray(0, count);
+			int[] speakerIds = hSpeaker.getIntArray(0, count);
 			int[] seqs = hSeq.getIntArray(0, count);
 			List<Tap> taps = new ArrayList<>(count);
 			for (int i = 0; i < count; i++) {
-				taps.add(new Tap(channels[i], delays[i], dirs[i * 3],
-					dirs[i * 3 + 1], dirs[i * 3 + 2], gains[i], orders[i],
-					seqs[i]));
+				taps.add(new Tap(channels[i], speakerIds[i], delays[i],
+					dirs[i * 3], dirs[i * 3 + 1], dirs[i * 3 + 2],
+					gains[i], orders[i], seqs[i]));
 			}
 			taps.sort(TAP_ORDER);
 			return new Result(taps, sequences, catalogSize, truncated,
@@ -440,6 +447,7 @@ public final class CudaSpecularSolver implements AutoCloseable {
 
 	private static final Comparator<Tap> TAP_ORDER =
 		Comparator.comparingInt(Tap::channel)
+			.thenComparingInt(Tap::speaker)
 			.thenComparingInt(Tap::order)
 			.thenComparingDouble(Tap::delaySeconds)
 			.thenComparingInt(Tap::sequence);
@@ -690,6 +698,7 @@ public final class CudaSpecularSolver implements AutoCloseable {
 		dOutDir = alloc(driver, (long) capacity * 3L * Float.BYTES);
 		dOutOrder = alloc(driver, (long) capacity * Integer.BYTES);
 		dOutChannel = alloc(driver, (long) capacity * Integer.BYTES);
+		dOutSpeaker = alloc(driver, (long) capacity * Integer.BYTES);
 		dOutSeq = alloc(driver, (long) capacity * Integer.BYTES);
 		dOutCount = alloc(driver, Integer.BYTES);
 	}
@@ -761,6 +770,7 @@ public final class CudaSpecularSolver implements AutoCloseable {
 		dOutDir = free(driver, dOutDir);
 		dOutOrder = free(driver, dOutOrder);
 		dOutChannel = free(driver, dOutChannel);
+		dOutSpeaker = free(driver, dOutSpeaker);
 		dOutSeq = free(driver, dOutSeq);
 		dOutCount = free(driver, dOutCount);
 		outCapacity = 0;
