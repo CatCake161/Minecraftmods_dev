@@ -237,8 +237,8 @@ ARD A/B before any default change.
 | 2026-12-10 | `78e43a9` | review test | multibox rejects a plan above the device interface shared-memory budget |
 | 2026-12-10 | `2470ff2` | RT/late pass | last-hit direction, RT late min order 3, 2.5 s matrix, 50 ms onset, low distance cancellation |
 | 2026-12-10 | `2470ff2` | voxel/limits | fluid and unloaded cells opaque; specular output and host tap caps; live low distance cancellation |
-| 2026-12-10 | `f85cab1` | RtEarlyField | order 1-2 NEE published per physical speaker; CPU diffuse fallback only until ready |
-| 2026-12-10 | `f85cab1` | per-speaker RT | kernel/host per-speaker gain/delay, late-bin dominant speaker, explicit wet point |
-| 2026-12-10 | `f85cab1` | directivity | GPU specular reflection point + profile callback; RT early/late profile gain |
-| 2026-12-10 | `f85cab1` | bands/tail | 8 bands incl. 250/500 Hz; tail one-pole low-pass; 8-band EDR |
-| 2026-12-10 | `f85cab1` | diffraction | opt-in Maekawa edge solver, `diff:` early taps, on/off + dB trim |
+| 2026-12-10 | `af08c7f` | RtEarlyField | order 1-2 NEE published per physical speaker; CPU diffuse fallback only until ready |
+| 2026-12-10 | `af08c7f` | per-speaker RT | kernel/host per-speaker gain/delay, late-bin dominant speaker, explicit wet point |
+| 2026-12-10 | `af08c7f` | directivity | GPU specular reflection point + profile callback; RT early/late profile gain |
+| 2026-12-10 | `af08c7f` | bands/tail | 8 bands incl. 250/500 Hz; tail one-pole low-pass; 8-band EDR |
+| 2026-12-10 | `af08c7f` | diffraction | opt-in Maekawa edge solver, `diff:` early taps, on/off + dB trim |
