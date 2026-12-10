@@ -166,6 +166,11 @@ Remaining specular work: A/B switch propagation, wall validation, stale docs.
 - `RtLateFieldBins` keeps a dominant-speaker vote and that speaker's exact
   delay per bin. Late `rt:` taps carry the speaker index and `engineTaps`
   preserves it as a direct wet point instead of re-panning through VBAP.
+  Limitation: this is one dominant speaker per delay/direction bin, not every
+  contributing speaker; equal-energy speakers in the same bin collapse. The
+  exact per-speaker path is used for order 1-2 early taps, while expanding the
+  late bins by physical-speaker count would exceed the always-on memory
+  budget.
 - GPU specular emits its first reflection point; `CudaSpecularPath` accepts a
   directivity callback and applies the physical-speaker profile to each path.
   RT early/late taps use the same `rtSpeakerDirectivity` model.
@@ -242,4 +247,4 @@ ARD A/B before any default change.
 | 2026-12-10 | `af08c7f` | directivity | GPU specular reflection point + profile callback; RT early/late profile gain |
 | 2026-12-10 | `af08c7f` | bands/tail | 8 bands incl. 250/500 Hz; tail one-pole low-pass; 8-band EDR |
 | 2026-12-10 | `af08c7f` | diffraction | opt-in Maekawa edge solver, `diff:` early taps, on/off + dB trim |
-| 2026-12-10 | `268cc5e` | test evidence | 71 suites / 365 tests, 0 failures; `RayTraceGoldenRoomTest` 9, `CudaSpecularSolverTest` 5, `RtLateFieldBinsTest` 9, `EdgeDiffractionSolverTest` 3 |
+| 2026-12-10 | `268cc5e` | test evidence | 72 suites / 368 tests, 0 failures; `RayTraceGoldenRoomTest` 9, `CudaSpecularSolverTest` 5, `RtLateFieldBinsTest` 9, `EdgeDiffractionSolverTest` 3, `LateMatrixAbsoluteGainTest` 3 |

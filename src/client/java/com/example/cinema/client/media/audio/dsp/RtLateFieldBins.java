@@ -30,6 +30,13 @@ import com.example.cinema.client.media.audio.acoustics.room.AcousticMaterial;
  * and its exact path delay, so a late tap is not forced back onto the 5.1
  * channel centroid.
  *
+ * <p>Limitation: one bin keeps one dominant speaker, not every speaker that
+ * contributed. If several equal-energy speakers land in the same delay and
+ * direction bin, only the strongest survives the bin vote. The order-1/2 early
+ * field is exact per speaker; this vote is the bounded-memory approximation
+ * used for the late field (expanding the bins by the physical-speaker count
+ * would multiply the always-on accumulator far beyond its memory budget).
+ *
  * <p>Energy normalization is an unbiased pass average: a bin that saw energy
  * {@code E} over {@code P} accumulated passes publishes an amplitude
  * {@code sqrt(E / P)}, i.e. the RMS of the per-pass amplitudes. Summing the

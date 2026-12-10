@@ -297,7 +297,47 @@ public final class CinemaAudioEngine implements AutoCloseable {
 	private float appliedWetGain = Float.NaN;
 	/** Unified-matrix trim; the bake is calibrated, so default is unity. */
 	private float appliedLateMatrixGain = 1.0f;
-	private int appliedWetPointCount = -1;
+
+	/**
+	 * Linear trim for the unified late matrix. Kept separate from the legacy
+	 * discrete-bus {@code wetGainDb}; a value of 0 dB means the bake's own
+	 * level is used unchanged.
+	 */
+	static float lateMatrixTrim(double trimDb) {
+		double value = Math.pow(10.0,
+			(Math.max(LateReflectionSettings.MIN_LATE_MATRIX_GAIN_DB,
+				Math.min(LateReflectionSettings.MAX_LATE_MATRIX_GAIN_DB,
+					trimDb))) / 20.0);
+		return Float.isFinite((float) value) ? (float) value : 0.0f;
+	}
+
+	/**
+	 * Absolute playback gain of the matrix before the direct-source AL_GAIN.
+	 * The matrix bake already carries path, speaker and reflection levels, so
+	 * this is just the engine base gain times the matrix trim.
+	 */
+	static float lateMatrixAbsoluteGain(float matrixTrim) {
+		if (!(matrixTrim > 0.0f) || !Float.isFinite(matrixTrim)) {
+			return 0.0f;
+		}
+		return OUTPUT_BASE_GAIN * matrixTrim;
+	}
+
+	/**
+	 * Split the matrix absolute gain across the direct-source AL_GAIN. The
+	 * direct source multiplies the whole mixed buffer by {@code directTarget},
+	 * so this factor restores exactly {@code absoluteGain} for the late part.
+	 *
+	 * @return multiplier for the late samples, or 0 when the direct path is
+	 *         silent
+	 */
+	static float lateMatrixMixScale(float directTarget, float absoluteGain) {
+		if (!(directTarget > 1.0e-6f) || !Float.isFinite(directTarget)
+			|| !(absoluteGain > 0.0f) || !Float.isFinite(absoluteGain)) {
+			return 0.0f;
+		}
+		return absoluteGain / directTarget;
+	}	private int appliedWetPointCount = -1;
 	private boolean float32Buffers;
 	private final DoubleBuffer latencyQuery = BufferUtils.createDoubleBuffer(2);
 
@@ -2194,7 +2234,7 @@ public final class CinemaAudioEngine implements AutoCloseable {
 			wetApplied = 0.0f;
 		}
 		float matrixApplied = settings.enabled()
-			? (float) Math.pow(10.0, settings.lateMatrixGainDb() / 20.0) : 0.0f;
+			? lateMatrixTrim(settings.lateMatrixGainDb()) : 0.0f;
 		appliedLateMatrixGain = Float.isFinite(matrixApplied)
 			? matrixApplied : 0.0f;
 		boolean wetGainActive = wetSourcesAllocated || lateRirEnabled;
@@ -2760,13 +2800,14 @@ public final class CinemaAudioEngine implements AutoCloseable {
 			float directTarget = source < directTargets.length
 				? directTargets[source] : 0.0f;
 			// The unified matrix bake already carries its own level; only the
-			// legacy discrete bus uses the wetGainDb trim.
-			float wetGain = BASE_GAIN * appliedLateMatrixGain;
-			if (!Float.isFinite(directTarget) || directTarget <= 1.0e-6f
-				|| !Float.isFinite(wetGain) || wetGain <= 0.0f) {
+			// legacy discrete bus uses the wetGainDb trim. The matrix absolute
+			// gain is split out of the direct-source AL_GAIN so the late level
+			// does not follow direct distance, channel gain or occlusion.
+			float absoluteGain = lateMatrixAbsoluteGain(appliedLateMatrixGain);
+			float scale = lateMatrixMixScale(directTarget, absoluteGain);
+			if (scale <= 0.0f) {
 				continue;
 			}
-			float scale = wetGain / directTarget;
 			float[] direct = rirDirect ? rirDirectOutput[source]
 				: directOutputScratch[source];
 			float[] late = lateOutput[source];
