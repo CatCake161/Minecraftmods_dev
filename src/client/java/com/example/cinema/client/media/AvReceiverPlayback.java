@@ -2168,20 +2168,42 @@ public final class AvReceiverPlayback {
 			|| speakerIndex >= physicalSpeakerForwards.length) {
 			return 1.0;
 		}
-		SpeakerDirectivityService.Angles angles =
-			SpeakerDirectivityService.angles(
-				physicalSpeakerFronts[speakerIndex],
-				physicalSpeakerForwards[speakerIndex], reflectionPoint);
 		SubwooferBand subwoofer = physicalSpeakerSubwoofers != null
 			&& speakerIndex < physicalSpeakerSubwoofers.length
 			? physicalSpeakerSubwoofers[speakerIndex] : null;
-		CommonAcousticFirProfile profile = CommonAcousticFirProfile.reflection(
-			physicalSpeakerProfiles[speakerIndex], angles.horizontal(),
-			angles.vertical(), pathMeters, config.airAbsorption(),
-			config.airTemperatureC(), config.airHumidityPercent(),
-			AirAbsorption.REFERENCE_PRESSURE_KPA, material,
-			OcclusionResult.NONE, subwoofer);
-		return overallGain(profile);
+		return speakerDirectivityGain(physicalSpeakerProfiles[speakerIndex],
+			physicalSpeakerFronts[speakerIndex],
+			physicalSpeakerForwards[speakerIndex], reflectionPoint, pathMeters,
+			material, config.airAbsorption(), config.airTemperatureC(),
+			config.airHumidityPercent(), AirAbsorption.REFERENCE_PRESSURE_KPA,
+			subwoofer);
+	}
+
+	/**
+	 * Profile-based directivity gain shared by RT and GPU specular taps. The
+	 * explicit air parameters keep this testable without a live config.
+	 */
+	static double speakerDirectivityGain(SpeakerDataProfile profile,
+										 Vec3 front, Vec3 forward,
+										 Vec3 reflectionPoint,
+										 double pathMeters,
+										 AcousticMaterial material,
+										 boolean airAbsorption,
+										 double temperatureC,
+										 double humidityPercent,
+										 double pressureKpa,
+										 SubwooferBand subwoofer) {
+		if (profile == null || front == null || forward == null
+			|| reflectionPoint == null) {
+			return 1.0;
+		}
+		SpeakerDirectivityService.Angles angles =
+			SpeakerDirectivityService.angles(front, forward, reflectionPoint);
+		CommonAcousticFirProfile fir = CommonAcousticFirProfile.reflection(
+			profile, angles.horizontal(), angles.vertical(), pathMeters,
+			airAbsorption, temperatureC, humidityPercent, pressureKpa,
+			material, OcclusionResult.NONE, subwoofer);
+		return overallGain(fir);
 	}
 
 	/**
