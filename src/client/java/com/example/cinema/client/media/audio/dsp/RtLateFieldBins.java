@@ -26,7 +26,9 @@ import com.example.cinema.client.media.audio.acoustics.room.AcousticMaterial;
  * <p>Each bin keeps the energy sum, plus energy-weighted sums of delay,
  * direction, high-band coefficient and order, so the published tap is the
  * energy centroid of everything that landed in the bin instead of an arbitrary
- * representative hit.
+ * representative hit. A separate strongest-hit vote keeps the physical speaker
+ * and its exact path delay, so a late tap is not forced back onto the 5.1
+ * channel centroid.
  *
  * <p>Energy normalization is an unbiased pass average: a bin that saw energy
  * {@code E} over {@code P} accumulated passes publishes an amplitude
@@ -42,8 +44,8 @@ public final class RtLateFieldBins {
 	public static final int DELAY_BINS = 256;
 	public static final double DELAY_BIN_SECONDS = 0.010;
 	/**
-	 * Octahedral grid edge length. 24 keeps the accumulator at ~33.8 MiB;
-	 * 32 (~3.6 degrees per cell) would need 60.0 MiB for 1024 cells, so the
+	 * Octahedral grid edge length. 24 keeps the accumulator at ~50.6 MiB;
+	 * 32 (~3.6 degrees per cell) would need ~90 MiB for 1024 cells, so the
 	 * coarser 24 x 24 grid is the memory-bounded choice.
 	 */
 	public static final int DIR_GRID = 24;

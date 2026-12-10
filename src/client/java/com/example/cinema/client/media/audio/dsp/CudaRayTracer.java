@@ -36,8 +36,10 @@ public final class CudaRayTracer implements AutoCloseable {
 	 * {@code channelDelay} is the full listener -> hit -> speaker flight time,
 	 * so it already contains the last NEE segment. {@code delaySeconds} is the
 	 * travelled path up to the hit (diagnostics). {@code bands} is the
-	 * six-band spectral tilt of the path relative to its scalar coefficient,
-	 * or {@code null} when the tracer ran without band data.
+	 * eight-band spectral tilt of the path relative to its scalar coefficient,
+	 * or {@code null} when the tracer ran without band data. Per-speaker arrays
+	 * preserve the physical speaker identity and its exact full-path delay;
+	 * {@code hitX/Y/Z} is the last reflection point in world space.
 	 */
 	public record Hit(float delaySeconds, float dirX, float dirY, float dirZ,
 					  float energy, int channel, float gain, int order,

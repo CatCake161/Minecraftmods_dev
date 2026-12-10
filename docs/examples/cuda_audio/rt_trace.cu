@@ -21,6 +21,9 @@
 //   energy = accumulated diffuse amplitude at the hit (diagnostics)
 //   chan   = 6 channel amplitudes from next-event estimation
 //   chanDelay = 6 full path times (listener -> hit -> speaker)
+//   hit    = world-space last reflection point
+//   spk    = per-physical-speaker amplitudes from next-event estimation
+//   spkDelay = per-speaker full path times (hit -> speaker included)
 //   bands  = 6-band spectral tilt relative to the scalar path, from per-bounce
 //            material reflection and ISO 9613-1 air absorption
 //   edr    = channel x timeBin x band power, accumulated with atomics
