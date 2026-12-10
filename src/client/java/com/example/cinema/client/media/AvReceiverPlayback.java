@@ -1376,6 +1376,8 @@ public final class AvReceiverPlayback {
 			&& CudaSpecularPath.available()) {
 			List<CudaSpecularSolver.Speaker> gpuSpeakers =
 				new ArrayList<>(physicalSpeakerWorldPositions.length);
+			List<Integer> gpuSpeakerIndices =
+				new ArrayList<>(physicalSpeakerWorldPositions.length);
 			for (int i = 0; i < physicalSpeakerWorldPositions.length; i++) {
 				float[] position = physicalSpeakerWorldPositions[i];
 				int channel = physicalSpeakerChannels != null
@@ -1388,14 +1390,20 @@ public final class AvReceiverPlayback {
 					position[1], position[2], channel,
 					i < physicalSpeakerGains.length
 						? physicalSpeakerGains[i] : 1.0f));
+				gpuSpeakerIndices.add(i);
 			}
+			int[] gpuPhysical = gpuSpeakerIndices.stream()
+				.mapToInt(Integer::intValue).toArray();
 			gpuSpecular = cudaSpecularPath.solve(rtGrid, seeds, listener,
 				gpuSpeakers, roomVersion,
 				(float) Math.min(0.30, lateDelayLimit.maxDelaySeconds(3)),
 				1.0e-5f, temperatureC, humidityPercent, pressureKpa,
-				(speaker, x, y, z, pathMeters, material) ->
-					rtSpeakerDirectivity(speaker, new Vec3(x, y, z),
-						pathMeters, material, config));
+				(speaker, x, y, z, pathMeters, material) -> {
+					int physical = speaker >= 0 && speaker < gpuPhysical.length
+						? gpuPhysical[speaker] : -1;
+					return rtSpeakerDirectivity(physical,
+						new Vec3(x, y, z), pathMeters, material, config);
+				});
 		}
 		boolean gpuSpecularActive = !gpuSpecular.isEmpty()
 			&& config.lateReverb();
