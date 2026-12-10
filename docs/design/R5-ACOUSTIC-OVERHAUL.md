@@ -251,8 +251,9 @@ the gain staging itself.
 | 2026-12-10 | `af08c7f` | directivity | GPU specular reflection point + profile callback; RT early/late profile gain |
 | 2026-12-10 | `af08c7f` | bands/tail | 8 bands incl. 250/500 Hz; tail one-pole low-pass; 8-band EDR |
 | 2026-12-10 | `af08c7f` | diffraction | opt-in Maekawa edge solver, `diff:` early taps, on/off + dB trim |
-| 2026-12-10 | `5a496fa` | test evidence | 72 suites / 369 tests, 0 failures; `RayTraceGoldenRoomTest` 9, `CudaSpecularSolverTest` 5, `RtLateFieldBinsTest` 10, `EdgeDiffractionSolverTest` 3, `LateMatrixAbsoluteGainTest` 3 |
+| 2026-12-10 | `5a496fa` | test evidence | 73 suites / 370 tests, 0 failures; `RayTraceGoldenRoomTest` 9, `CudaSpecularSolverTest` 5, `RtLateFieldBinsTest` 10, `EdgeDiffractionSolverTest` 3, `LateMatrixAbsoluteGainTest` 3, `AvReceiverPlaybackDirectivityTest` 1 |
 | 2026-12-10 | `6775629` | in-game multibox | world `spike`: chat `2 box(es)`, log `ARD multi-box source 1/2 solved (2 boxes)` and `2/2`; no single-box fallback |
 | 2026-12-10 | `a9b256c` | in-game RtEarlyField | world `spike`: `publishedOrder=3 ... taps=8192 earlyDiffuse=1024`; RT log line now completes without the placeholder error |
 | 2026-12-10 | `42a522a` | diffraction control | `/cinema_rir diffraction on\|off\|gain <dB>` persists config and applies on the next reflection update; 368 tests pass |
 | 2026-12-10 | `7ce6de8` | late top-K speakers | two speaker slots per bin with own power/delay; equal-energy test publishes both taps; 369 tests pass |
+| 2026-12-10 | `8c57b01` | directivity test | shared profile gain is asserted off-axis for the RT/GPU tap path; 370 tests pass |
