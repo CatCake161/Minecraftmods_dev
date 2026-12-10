@@ -3532,7 +3532,7 @@ public final class AvReceiverPlayback {
 				build.gridNanos / 1.0e6, build.traceNanos / 1.0e6,
 				(System.nanoTime() - convertStart) / 1.0e6,
 				(System.nanoTime() - build.startNanos) / 1.0e6,
-				tailSummary(rtTailProfile));
+				rtEarlyTaps.size(), tailSummary(rtTailProfile));
 			rtBuild = null;
 			return true;
 		} catch (Throwable t) {
