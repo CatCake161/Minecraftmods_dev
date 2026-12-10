@@ -242,3 +242,4 @@ ARD A/B before any default change.
 | 2026-12-10 | `af08c7f` | directivity | GPU specular reflection point + profile callback; RT early/late profile gain |
 | 2026-12-10 | `af08c7f` | bands/tail | 8 bands incl. 250/500 Hz; tail one-pole low-pass; 8-band EDR |
 | 2026-12-10 | `af08c7f` | diffraction | opt-in Maekawa edge solver, `diff:` early taps, on/off + dB trim |
+| 2026-12-10 | `988a8f4` | test evidence | 71 suites / 364 tests, 0 failures; `RayTraceGoldenRoomTest` 9, `CudaSpecularSolverTest` 5, `RtLateFieldBinsTest` 9, `EdgeDiffractionSolverTest` 2 |
