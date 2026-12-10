@@ -1,6 +1,7 @@
 package com.example.cinema.client.command;
 
 import com.example.cinema.CinemaLog;
+import com.example.cinema.client.config.CinemaClientConfig;
 import com.example.cinema.client.media.AvReceiverPlayback;
 import com.example.cinema.client.media.AvReceiverPlaybackManager;
 import com.example.cinema.client.media.audio.ir.IrAcousticSnapshot;
@@ -65,6 +66,22 @@ public final class ClientRirCommand {
 					.executes(context -> setLate(context.getSource(), true)))
 				.then(ClientCommandManager.literal("off")
 					.executes(context -> setLate(context.getSource(), false))))
+			.then(ClientCommandManager.literal("diffraction")
+				.executes(context -> diffractionStatus(context.getSource()))
+				.then(ClientCommandManager.literal("on")
+					.executes(context -> setDiffraction(context.getSource(),
+						true)))
+				.then(ClientCommandManager.literal("off")
+					.executes(context -> setDiffraction(context.getSource(),
+						false)))
+				.then(ClientCommandManager.literal("gain")
+					.then(ClientCommandManager.argument("db",
+							DoubleArgumentType.doubleArg(
+								CinemaClientConfig.MIN_DIFFRACTION_GAIN_DB,
+								CinemaClientConfig.MAX_DIFFRACTION_GAIN_DB))
+						.executes(context -> setDiffractionGain(
+							context.getSource(),
+							DoubleArgumentType.getDouble(context, "db"))))))
 			.then(ClientCommandManager.literal("low")
 				.executes(context -> lowStatus(context.getSource()))
 				.then(ClientCommandManager.literal("clear")
@@ -189,6 +206,43 @@ public final class ClientRirCommand {
 				+ "Takes effect on the next late update; pause for a clean A/B.",
 			enabled ? "ON" : "OFF",
 			enabled ? "disabled" : "enabled")));
+		return 1;
+	}
+
+	private static int diffractionStatus(FabricClientCommandSource source) {
+		CinemaClientConfig config = CinemaClientConfig.get();
+		source.sendFeedback(Component.literal(String.format(Locale.ROOT,
+			"§6cinema_rir diffraction§7: §f%s§7, gain §f%+.1f dB§7 "
+				+ "(Maekawa single-edge; early bus only)",
+			config.diffractionEnabled() ? "ON" : "OFF",
+			config.diffractionGainDb())));
+		source.sendFeedback(Component.literal(
+			"§7applies on the next reflection update; pause for a clean A/B"));
+		return 1;
+	}
+
+	private static int setDiffraction(FabricClientCommandSource source,
+									  boolean enabled) {
+		CinemaClientConfig config = CinemaClientConfig.get();
+		config.setDiffractionEnabled(enabled);
+		config.save();
+		CinemaLog.info(CinemaLog.AUDIO,
+			"cinema_rir: diffraction {}", enabled ? "enabled" : "disabled");
+		source.sendFeedback(Component.literal(String.format(Locale.ROOT,
+			"§6cinema_rir diffraction§7: §f%s§7; takes effect on the next "
+				+ "reflection update.",
+			enabled ? "ON" : "OFF")));
+		return 1;
+	}
+
+	private static int setDiffractionGain(FabricClientCommandSource source,
+										  double db) {
+		CinemaClientConfig config = CinemaClientConfig.get();
+		config.setDiffractionGainDb(db);
+		config.save();
+		source.sendFeedback(Component.literal(String.format(Locale.ROOT,
+			"§6cinema_rir diffraction§7: gain §f%+.1f dB§7.",
+			config.diffractionGainDb())));
 		return 1;
 	}
 

@@ -73,6 +73,7 @@ public final class ClientHelpCommand {
 			"§e/cinema_rir low <bundle|wav>§f  加载预计算低频 RIR（R3a）",
 			"§e/cinema_rir low all <bundle>§f  加载并启用每扬声器低频 RIR",
 			"§e/cinema_rir low on|off|gain <dB>§f  切换/调整 R3 低频路径",
+			"§e/cinema_rir diffraction [on|off|gain <dB>]§f  切换/调整单边缘绕射（默认关闭）",
 			"§e/cinema_m0 export [名字]§f  导出 PFFDTD 离线验证包（见 docs/design/M0-PFFDTD-VALIDATION.md）",
 			"§7找不到新命令时重启客户端；帮助命令本身不会修改世界。"
 		),

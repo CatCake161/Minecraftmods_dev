@@ -102,6 +102,16 @@ public final class CinemaClientConfig {
 	public static final int DEFAULT_RAY_TRACE_ACCUMULATION = 4;
 	public static final int RAY_TRACE_ACCUMULATION_STEP = 1;
 
+	/**
+	 * Practical single-edge diffraction. Off by default so it can be A/B
+	 * tested against the specular/RT early field without a restart.
+	 */
+	public static final boolean DEFAULT_DIFFRACTION_ENABLED = false;
+	public static final double MIN_DIFFRACTION_GAIN_DB = -24.0;
+	public static final double MAX_DIFFRACTION_GAIN_DB = 12.0;
+	public static final double DEFAULT_DIFFRACTION_GAIN_DB = 0.0;
+	public static final double DIFFRACTION_GAIN_STEP_DB = 0.5;
+
 	/** Reflection solver cadence and movement thresholds. */
 	public static final int MIN_REFLECTION_UPDATE_MILLIS = 50;
 	public static final int MAX_REFLECTION_UPDATE_MILLIS = 1000;
@@ -157,7 +167,7 @@ public final class CinemaClientConfig {
 	public static final int MAX_FFMPEG_PATH_LENGTH = 260;
 
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-	private static final int CONFIG_VERSION = 8;
+	private static final int CONFIG_VERSION = 9;
 	private static final CinemaClientConfig INSTANCE = load();
 	private static final Integer SCREEN_MAX_SIZE_OVERRIDE = readScreenMaxSizeOverride();
 
@@ -176,6 +186,8 @@ public final class CinemaClientConfig {
 	private int rayTraceRays = DEFAULT_RAY_TRACE_RAYS;
 	private int rayTraceBounces = DEFAULT_RAY_TRACE_BOUNCES;
 	private int rayTraceAccumulation = DEFAULT_RAY_TRACE_ACCUMULATION;
+	private boolean diffractionEnabled = DEFAULT_DIFFRACTION_ENABLED;
+	private double diffractionGainDb = DEFAULT_DIFFRACTION_GAIN_DB;
 	private int reflectionUpdateMillis = DEFAULT_REFLECTION_UPDATE_MILLIS;
 	private double reflectionMoveThresholdMeters =
 		DEFAULT_REFLECTION_MOVE_THRESHOLD_METERS;
@@ -334,6 +346,23 @@ public final class CinemaClientConfig {
 	public void setRayTraceAccumulation(int value) {
 		rayTraceAccumulation = clamp(value, MIN_RAY_TRACE_ACCUMULATION,
 			MAX_RAY_TRACE_ACCUMULATION);
+	}
+
+	public boolean diffractionEnabled() {
+		return diffractionEnabled;
+	}
+
+	public void setDiffractionEnabled(boolean value) {
+		diffractionEnabled = value;
+	}
+
+	public double diffractionGainDb() {
+		return diffractionGainDb;
+	}
+
+	public void setDiffractionGainDb(double value) {
+		diffractionGainDb = clamp(value, MIN_DIFFRACTION_GAIN_DB,
+			MAX_DIFFRACTION_GAIN_DB);
 	}
 
 	public int reflectionUpdateMillis() {
@@ -496,6 +525,8 @@ public final class CinemaClientConfig {
 		root.addProperty("rayTraceRays", rayTraceRays);
 		root.addProperty("rayTraceBounces", rayTraceBounces);
 		root.addProperty("rayTraceAccumulation", rayTraceAccumulation);
+		root.addProperty("diffractionEnabled", diffractionEnabled);
+		root.addProperty("diffractionGainDb", diffractionGainDb);
 		root.addProperty("lateMaterialEq", lateMaterialEq);
 		root.addProperty("reflectionUpdateMillis", reflectionUpdateMillis);
 		root.addProperty("reflectionMoveThresholdMeters",
@@ -702,6 +733,24 @@ public final class CinemaClientConfig {
 			if (root.has("rayTraceAccumulation")) {
 				config.setRayTraceAccumulation(
 					root.get("rayTraceAccumulation").getAsInt());
+			}
+			if (root.has("diffractionEnabled")) {
+				config.diffractionEnabled =
+					root.get("diffractionEnabled").getAsBoolean();
+			} else if (Boolean.getBoolean("cinema.audio.diffraction")) {
+				config.diffractionEnabled = true;
+			}
+			if (root.has("diffractionGainDb")) {
+				config.setDiffractionGainDb(
+					root.get("diffractionGainDb").getAsDouble());
+			} else {
+				try {
+					config.setDiffractionGainDb(Double.parseDouble(
+						System.getProperty("cinema.audio.diffractionGainDb",
+							"0")));
+				} catch (NumberFormatException ignored) {
+					config.diffractionGainDb = DEFAULT_DIFFRACTION_GAIN_DB;
+				}
 			}
 			if (root.has("lateMaterialEq")) {
 				config.lateMaterialEq =

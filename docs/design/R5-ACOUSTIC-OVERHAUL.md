@@ -192,6 +192,10 @@ Landed 2026-12-10 as an opt-in practical approximation:
 - Enable with `-Dcinema.audio.diffraction=true`; trim with
   `-Dcinema.audio.diffractionGainDb=<dB>`. Default is off so the user can A/B
   it against the specular/RT early field.
+- Runtime A/B no longer needs a restart: `/cinema_rir diffraction [on|off]`
+  and `/cinema_rir diffraction gain <dB>` write the same config keys
+  (`diffractionEnabled`, `diffractionGainDb`) and apply on the next reflection
+  update. The JVM properties remain supported as a first-load fallback.
 - This is not a full BTMS/UTD edge integral: one edge, scalar broadband
   attenuation, and no edge material. It is the documented practical
   approximation the design asked for, not a claim of exact diffraction.

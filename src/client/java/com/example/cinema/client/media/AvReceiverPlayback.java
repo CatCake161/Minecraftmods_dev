@@ -133,9 +133,6 @@ public final class AvReceiverPlayback {
 	private static final int RT_LATE_MIN_ORDER = 3;
 	private static final double RT_EARLY_MAX_DELAY_SECONDS = 0.080;
 	private static final int RT_EARLY_MAX_TAPS = 1_024;
-	private static final boolean DIFFRACTION_ENABLED = Boolean.parseBoolean(
-		System.getProperty("cinema.audio.diffraction", "false"));
-	private static final double DIFFRACTION_GAIN_DB = parseDiffractionGain();
 	private static final int DIFFRACTION_MAX_TAPS = 64;
 	/** RT diffuse is enabled through the same path as the late field. */
 	private static final boolean RT_EARLY_DIFFUSE_ENABLED =
@@ -2192,7 +2189,8 @@ public final class AvReceiverPlayback {
 	 */
 	private List<LateReflectionBus.Tap> buildDiffractionTaps(
 		Vec3 listener, CinemaClientConfig config) {
-		if (!DIFFRACTION_ENABLED || rtGrid == null || listener == null
+		if (config == null || !config.diffractionEnabled()
+			|| rtGrid == null || listener == null
 			|| physicalSpeakerWorldPositions == null
 			|| physicalSpeakerWorldPositions.length == 0) {
 			return List.of();
@@ -2202,7 +2200,7 @@ public final class AvReceiverPlayback {
 		double speed = DirectPropagationDelay.SPEED_OF_SOUND;
 		double maxDelay = Math.min(lateBusMaxDelaySeconds,
 			CinemaAudioEngine.lateBusMaxDelaySeconds());
-		double level = Math.pow(10.0, DIFFRACTION_GAIN_DB / 20.0);
+		double level = Math.pow(10.0, config.diffractionGainDb() / 20.0);
 		List<LateReflectionBus.Tap> taps = new ArrayList<>();
 		for (int speaker = 0; speaker < physicalSpeakerWorldPositions.length;
 			 speaker++) {
@@ -2257,15 +2255,6 @@ public final class AvReceiverPlayback {
 			}
 		}
 		return List.copyOf(taps);
-	}
-
-	private static double parseDiffractionGain() {
-		try {
-			return Double.parseDouble(System.getProperty(
-				"cinema.audio.diffractionGainDb", "0"));
-		} catch (NumberFormatException e) {
-			return 0.0;
-		}
 	}
 
 	private LateReflectionBus.Tap lateTapFromPath(ReflectionPathTap path,
