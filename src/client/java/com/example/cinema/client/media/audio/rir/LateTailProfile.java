@@ -301,6 +301,11 @@ public final class LateTailProfile {
 	 * full RIR length.
 	 */
 	public double energyAt(int input, int band, double seconds) {
+		double value = rawEnergyAt(input, band, seconds);
+		return Double.isFinite(value) ? Math.max(0.0, value) : 0.0;
+	}
+
+	private double rawEnergyAt(int input, int band, double seconds) {
 		if (!hasInput(input) || band < 0 || band >= energy[input].length) {
 			return 0.0;
 		}

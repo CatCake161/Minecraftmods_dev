@@ -2968,10 +2968,10 @@ public final class AvReceiverPlayback {
 		if (profile == null) {
 			return "legacy";
 		}
-		double oneK = averageT30(profile, 0);
-		double fourK = averageT30(profile, 2);
-		double eightK = averageT30(profile, 3);
-		double sixteenK = averageT30(profile, 4);
+		double oneK = averageT30(profile, 2);
+		double fourK = averageT30(profile, 4);
+		double eightK = averageT30(profile, 5);
+		double sixteenK = averageT30(profile, 6);
 		double tilt = 0.0;
 		int tiltCount = 0;
 		for (int input = 0; input < profile.inputs(); input++) {
@@ -2987,8 +2987,14 @@ public final class AvReceiverPlayback {
 			tilt /= tiltCount;
 		}
 		return String.format(java.util.Locale.ROOT,
-			"edr t30 1k/4k/8k/16k=%.2f/%.2f/%.2f/%.2f tilt=%.2f",
-			oneK, fourK, eightK, sixteenK, tilt);
+			"edr t30 1k/4k/8k/16k=%s/%s/%s/%s tilt=%s",
+			t30Text(oneK), t30Text(fourK), t30Text(eightK),
+			t30Text(sixteenK), t30Text(tilt));
+	}
+
+	private static String t30Text(double value) {
+		return Double.isFinite(value)
+			? String.format(java.util.Locale.ROOT, "%.2f", value) : "-";
 	}
 
 	/** Least-squares T30 of one EDR band, averaged over measured inputs. */
