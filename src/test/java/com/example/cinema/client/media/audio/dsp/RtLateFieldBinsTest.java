@@ -82,9 +82,9 @@ class RtLateFieldBinsTest {
 
 	/**
 	 * The widened grid must stay inside the always-on memory budget: 6 x 256 x
-	 * 576 bins at 44 bytes each is 37.1 MiB. The six-band accumulator adds a
-	 * lazily allocated ~21 MiB only when banded hits arrive. A 32-cell
-	 * direction grid would need 60.0 MiB before bands, which is why
+	 * 576 bins at 72 bytes each is 60.8 MiB. The eight-band accumulator adds a
+	 * lazily allocated ~30.3 MiB only when banded hits arrive. A 32-cell
+	 * direction grid would need ~113 MiB before bands, which is why
 	 * {@code DIR_GRID} is 24.
 	 */
 	@Test

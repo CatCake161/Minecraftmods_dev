@@ -50,7 +50,7 @@ public final class RtLateFieldBins {
 	public static final int DELAY_BINS = 256;
 	public static final double DELAY_BIN_SECONDS = 0.010;
 	/**
-	 * Octahedral grid edge length. 24 keeps the accumulator at ~50.6 MiB;
+	 * Octahedral grid edge length. 24 keeps the accumulator at ~60.8 MiB;
 	 * 32 (~3.6 degrees per cell) would need ~90 MiB for 1024 cells, so the
 	 * coarser 24 x 24 grid is the memory-bounded choice.
 	 */
