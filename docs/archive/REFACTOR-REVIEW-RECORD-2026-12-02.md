@@ -4,8 +4,8 @@
 > **已归档（历史）。当前入口：[../README.md](../README.md)。**
 > 本文件不再维护“当前状态”，仅用于追溯。
 > 核对对象：[EXTERNAL-REVIEW-2026-11-25.md](EXTERNAL-REVIEW-2026-11-25.md)（Gemini 审查报告）
-> 以及同批新增的 [CUDA-SPECULAR-SOLVER.md](../design/reference/CUDA-SPECULAR-SOLVER.md)、
-> [DIRECTIVITY-IIR-BUDGET.md](../design/reference/DIRECTIVITY-IIR-BUDGET.md)。
+> 以及同批新增的 [CUDA-SPECULAR-SOLVER.md](../acoustics/reference/CUDA-SPECULAR-SOLVER.md)、
+> [DIRECTIVITY-IIR-BUDGET.md](../acoustics/reference/DIRECTIVITY-IIR-BUDGET.md)。
 > `docs/Minecraft影院模组代码审查准备.docx` 已提取正文核对，内容与
 > `EXTERNAL-REVIEW-2026-11-25.md` 重叠，没有额外的独立条目。
 >
@@ -133,8 +133,8 @@
 ### 6.3 后半部分的重构路线
 
 `docs/Minecraft影院模组代码审查准备.docx` 后半部分还包含一条完整的“波动 + 几何混合”重构路线：按施罗德频率切分、低中频 FDTD/GPU-ARD、高频修正光追 + BTMS/UTD 边缘绕射、UPOLS 分区卷积播放，以及 M0–M4 路线图。已单独整理为
-[WAVE-HYBRID-REFACTOR-SUMMARY.md](../design/reference/WAVE-HYBRID-REFACTOR-SUMMARY.md)，与本文的“已实现/未实现”状态分开记录。M0 的离线验证工具链（`/cinema_m0 export`、`/cinema_ir`、`tools/m0/*.py`）已经落地，操作与判定规则见
-[M0-PFFDTD-VALIDATION.md](../design/M0-PFFDTD-VALIDATION.md)。
+[WAVE-HYBRID-REFACTOR-SUMMARY.md](../acoustics/reference/WAVE-HYBRID-REFACTOR-SUMMARY.md)，与本文的“已实现/未实现”状态分开记录。M0 的离线验证工具链（`/cinema_m0 export`、`/cinema_ir`、`tools/m0/*.py`）已经落地，操作与判定规则见
+[M0-PFFDTD-VALIDATION.md](../acoustics/stages/M0-PFFDTD-VALIDATION.md)。
 
 ---
 

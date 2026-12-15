@@ -17,7 +17,7 @@ import java.util.Locale;
  * offline PFFDTD bundle under {@code <game>/cinema-m0/}.
  *
  * <p>The command is intentionally client-thread only and does not stop or
- * restart playback. See {@code docs/design/M0-PFFDTD-VALIDATION.md}.
+ * restart playback. See {@code docs/acoustics/stages/M0-PFFDTD-VALIDATION.md}.
  */
 public final class ClientM0Command {
 	private ClientM0Command() {
@@ -53,7 +53,7 @@ public final class ClientM0Command {
 				"cinema_m0: next -> /cinema_ir 5 (high-frequency reference), "
 					+ "then run tools/m0/m0_pffdtd.py with --engine cpu-python "
 					+ "(Windows) or default CUDA; see "
-					+ "docs/design/M0-PFFDTD-VALIDATION.md"));
+					+ "docs/acoustics/stages/M0-PFFDTD-VALIDATION.md"));
 			return 1;
 		} catch (IOException | RuntimeException e) {
 			source.sendError(Component.literal(

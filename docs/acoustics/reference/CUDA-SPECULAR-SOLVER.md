@@ -3,10 +3,15 @@
 
 > **参考文档（历史实现/设计 rationale），不是当前状态。**
 > 当前入口：[../../README.md](../../README.md)。
+> **后续更新（2026-12-10）**：求解器已通过 `CudaSpecularPath` 接入播放路径
+> （opt-in `-Dcinema.audio.cudaSpecular=true`，order 1–3；CPU order-1 始终发布；
+> GPU 结果带 speaker index/delay 与扬声器指向性）。当前状态见
+> [R5-ACOUSTIC-OVERHAUL.md](../R5-ACOUSTIC-OVERHAUL.md) §5；下文为接入前阶段的设计与对拍记录。
+
 ## 范围
 
-本阶段只交付内核、宿主和合成房间对拍测试，**尚未接入音频播放路径**。
-`ImageSourcePathSolver` 仍是唯一在用的高阶镜面求解器；CUDA 版本默认关闭
+本阶段（历史）只交付内核、宿主和合成房间对拍测试；当时尚未接入音频播放路径。
+`ImageSourcePathSolver` 当时是唯一在用的高阶镜面求解器；CUDA 版本默认关闭
 （`-Dcinema.audio.cudaSpecular=true` 才启用），关闭时行为不变。
 
 ## 文件
@@ -71,9 +76,9 @@
 ## 重新生成 PTX
 
 ```powershell
-$jdk='C:\Users\Whuch\.jdks\openjdk-26.0.2.1'
-$jna='C:\Users\Whuch\.gradle\caches\modules-2\files-2.1\net.java.dev.jna\jna\5.14.0\67bf3eaea4f0718cb376a181a629e5f88fa1c9dd\jna-5.14.0.jar'
-$lib='C:\Users\Whuch\AppData\Local\Programs\Ultimate Vocal Remover\torch\lib'
+$jdk='<path-to-jdk>'
+$jna='<path-to-jna-5.14.0.jar>'
+$lib='<path-to-nvrtc-directory>'
 $env:PATH="$lib;$env:PATH"
 & "$jdk\bin\java.exe" --enable-native-access=ALL-UNNAMED -cp $jna `
   docs\examples\cuda_audio\GenRtPtx.java "$lib\nvrtc64_120_0.dll" `
@@ -81,7 +86,7 @@ $env:PATH="$lib;$env:PATH"
   src\main\resources\assets\cinema\audio\rt_specular.ptx compute_75
 ```
 
-编译产物检查：`Whuch` / `Users` / `.file` / `.loc` 均为 0；内核不使用
+编译产物检查：不含本机用户名/绝对路径（`.file` / `.loc` 为 0）；内核不使用
 动态下标数组，因此也没有 `.local`。
 
 ## 对拍结果（RTX 5070 Laptop，6 面盒 + 1 扬声器 + 1 听众）

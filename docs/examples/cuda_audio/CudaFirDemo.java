@@ -123,8 +123,7 @@ public final class CudaFirDemo {
 	private static String ptxArch = "compute_90";
 
 	public static void main(String[] args) throws Exception {
-		String nvrtcPath = "C:\\Users\\Whuch\\AppData\\Local\\Programs\\Ultimate Vocal Remover"
-			+ "\\torch\\lib\\nvrtc64_120_0.dll";
+		String nvrtcPath = "C:\\path\\to\\nvrtc64_120_0.dll";
 		for (int i = 0; i < args.length; i++) {
 			if (args[i].startsWith("--arch=")) {
 				ptxArch = args[i].substring("--arch=".length());

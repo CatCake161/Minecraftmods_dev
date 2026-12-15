@@ -30,7 +30,7 @@
 **规则：R0 期间不传送、不改房间、不改 World scale、不改材质表。**
 所有 A/B 必须在这同一个听位完成。
 
-实际采集结果见 [R0-BASELINE-2026-12-03.md](../design/R0-BASELINE-2026-12-03.md)。
+实际采集结果见 [R0-BASELINE-2026-12-03.md](../acoustics/stages/R0-BASELINE-2026-12-03.md)。
 
 ## 2. 采集命令
 

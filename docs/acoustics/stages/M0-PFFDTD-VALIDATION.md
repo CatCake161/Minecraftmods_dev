@@ -1,7 +1,7 @@
 # M0：PFFDTD 离线波动验证
 
-> 状态：**工具链已就绪，等待在 Linux/CUDA 机器上跑一次真实影厅**。
-> 依据：[WAVE-HYBRID-REFACTOR-SUMMARY.md](reference/WAVE-HYBRID-REFACTOR-SUMMARY.md) 的 M0 阶段
+> 状态：**工具链已就绪；数值/流程验证完成（见 [M0-VALIDATION-2026-12-03.md](M0-VALIDATION-2026-12-03.md)），真实影厅听感验收待做**。
+> 依据：[WAVE-HYBRID-REFACTOR-SUMMARY.md](../reference/WAVE-HYBRID-REFACTOR-SUMMARY.md) 的 M0 阶段
 > （“导出真实影厅体素，用开源 PFFDTD 离线跑 0–2 kHz 波动 IR，拼高频试听”，0.5–1 天）。
 > 本文只描述 M0 的离线验证流程；不改变任何生产播放路径。
 
@@ -26,7 +26,7 @@ M0 的判定标准来自讨论记录：**先确认“这就是真实房间”，
 | :--- | :--- | :--- |
 | `/cinema_m0 export [name] [margin]` | `ClientM0Command` / `M0SceneExporter` | 在游戏内把当前房间导出为可复现的 bundle |
 | `/cinema_ir [seconds]` | `ClientIrCommand` | 用 OpenAL Soft loopback 测当前引擎的听者位置 IR（高频参考） |
-| `/cinema_ir export` | `ClientIrCommand` / `LoopbackIrEngine` | 输出听者位置 mono IR；包含 R1 direct / R2 late / R3 low / R4 bands |
+| `/cinema_ir export` | `ClientIrCommand` / `LoopbackIrEngine` | 输出听者位置 mono IR；包含 R1 direct / R2 late / R3 low / R4–R5 8 带 |
 | `PffdtdModelBuilder` | `client/.../audio/m0/` | 体素 → PFFDTD 三角面模型（只导出固/空界面，法线朝空气） |
 | `tools/m0/m0_pffdtd.py` | 仓库 | 生成 11 倍频程材料 `.h5`、调用 `sim_setup`、打印引擎/后处理命令 |
 | `tools/m0/assemble.py` | 仓库 | LR4 分频、起点对齐、电平/极性匹配、生成 A/B 试听文件 |
@@ -170,7 +170,7 @@ CUDA Toolkit，但只支持 Cartesian/CCP 网格，速度取决于 CPU：
 
 1. 以听者 + **当前接收器附近（32 m 内）的已分配扬声器**为范围，外扩 `margin`
    个方块；**不使用检测房间盒**（多平面房间的检测盒不稳定，见
-   [ROOM-DETECTION-MULTIPLANE.md](ROOM-DETECTION-MULTIPLANE.md)）；
+   [ROOM-DETECTION-MULTIPLANE.md](../ROOM-DETECTION-MULTIPLANE.md)）；
 2. 用与 RT 相同的 `AcousticVoxelGrid` 规则把方块标为固/空；
 3. 只导出与听者空气连通区相邻的固/空界面（6 邻域 flood fill）；
    M0 把 `screen` 视为声学透明，清掉 screen 体素，让屏幕后的前置扬声器

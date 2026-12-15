@@ -1,7 +1,7 @@
 # 可变声道布局与天空声道规划
 
 > 状态：未来规划，不改变当前固定 5.1 实现。
-> 相关文档：[PLANNING](../PLANNING.md)、[TODO](../TODO.md)、[AV Receiver](AV-RECEIVER.md)、[音频声学](reference/AUDIO-ACOUSTICS.md)。
+> 相关文档：[PLANNING](../PLANNING.md)、[TODO](../TODO.md)、[AV Receiver](AV-RECEIVER.md)、[音频声学](../acoustics/reference/AUDIO-ACOUSTICS.md)。
 
 ## 1. 目标
 

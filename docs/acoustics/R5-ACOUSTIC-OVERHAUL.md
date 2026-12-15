@@ -2,8 +2,8 @@
 
 > Branch: `r5-acoustic-overhaul`
 > Checkpoint: `c883ab4` (`acoustic-simulation` before this work)
-> Status: active. Each subsystem lands as its own commit with tests and a
-> short note in this file.
+> 状态：**进行中（当前权威）**。每个子系统以独立 commit 落地并在此记录测试与验证结果。
+> 最后审查/更新：2026-12-15；文档入口见 [../README.md](../README.md)。
 
 ## 1. Scope
 
@@ -86,8 +86,8 @@ available as fallbacks until each replacement passes parity and in-game A/B.
 
 Known limits at this checkpoint:
 - per-step host loop; performance is acceptable only as a background solve;
-- plan >2 boxes / y-z interfaces are implemented but not yet exercised in a
-  real room;
+- 2-box and 3-box plans have been exercised in the in-game `spike` room
+  (2026-12-12); y-z interfaces are still synthetic-only;
 - 4 kHz solve + linear resample must be A/B checked in game;
 - no plan dump yet.
 
@@ -119,8 +119,12 @@ Remaining:
 - the large-grid fallback currently drops the room box; it should instead
   clamp around the listener while retaining the nearest walls;
 - source/speaker changes and material updates need explicit grid
-  invalidation tests;
-- taps should be capped and sorted before publishing.
+  invalidation tests.
+
+Resolved after the 2026-12-06 checkpoint:
+- early taps are capped at `RT_EARLY_MAX_TAPS=1024` and sorted before
+  publishing; late candidates are capped at `RT_TAP_CANDIDATES=8192` and
+  sorted (`publishedOrder=3 ... earlyDiffuse=...`).
 
 - Separate the ray box, connected-air fill, and RT voxel grid explicitly.
 - Never let a fill that stops at furniture shrink the modal box.
@@ -153,7 +157,8 @@ P0 specular fixes landed on 2026-12-06:
 - `CudaSpecularPath.available()` no longer constructs and closes a solver on
   every reflection update.
 
-Remaining specular work: A/B switch propagation, wall validation, stale docs.
+Remaining specular work: A/B switch propagation, wall validation. (Docs were
+reviewed/updated 2026-12-15.)
 
 2026-12-10 early/per-speaker pass:
 - `rt_trace` now returns the last reflection point plus per-physical-speaker
@@ -259,3 +264,5 @@ the gain staging itself.
 | 2026-12-10 | `8c57b01` | directivity test | shared profile gain is asserted off-axis for the RT/GPU tap path; 370 tests pass |
 | 2026-12-12 | `77c656b` | in-game 3-box + diffraction | world `spike`: `ARD multi-box source 1/2 solved (3 boxes)` and `2/2`; `/cinema_rir diffraction` reported `active taps 1` |
 | 2026-12-12 | `77c656b` | late diagnostics | RT log showed `tail=edr ... NaN` for empty bands; `energyAt` is sanitized and T30 labels now use 250/500/1k/2k/4k/8k/16k/20k indices |
+| 2026-12-12 | `d0321aa` | docs/tests | 73 suites / 370 tests, 0 failures, 1 skipped; `checkstyleClient` report generated |
+| 2026-12-15 | — | docs review | 文档入口/索引/TODO/命令/架构/规划/历史文档现状已对齐到本文件与代码 |

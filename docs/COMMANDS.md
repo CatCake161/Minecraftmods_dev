@@ -114,15 +114,29 @@
 | `/cinema_speaker_data` | 打开 Speaker Data 的类型默认编辑器；`reload` 重新读取 profiles，`info` 打印类型默认、箱体/指向性、profile -3 dB 范围、有效范围与 on-axis 参考电平（低音炮采样 80 Hz），`test <type> <h> <v> <hz>` 打印指向性采样与 on-axis EQ 增益（低音炮额外打印 enclosure 响应和手动 band 响应） |
 | `/cinema_audio_spike` | 运行 5.1/OpenAL 音频测试，结果写入游戏日志 |
 | `/cinema_efx_spike` | A0 EFX/EAXReverb 能力测试：loopback 5.1/HRTF 湿声布局、aux send、CPU、reset；结果到聊天和日志 |
-| `/cinema_acoustics` | A1/A2/A3 调试：输出当前声学世界尺度（`scale=... m/block`）、房间平面/米制尺寸/体积/表面积、材质吸收/散射（`alpha=low/mid/high scattering=low/mid/high`）、Fitzroy RT60（秒，含 x/y/z 轴对面积与平均吸收）、听者和附近扬声器；另输出空气吸收配置（开关/温度/湿度/压力）、`Order 2-4 reflections` 开关/target/sourceGain/effective、R/r_c、每扬声器米制距离增益、8 kHz 空气损失、遮挡 dB/截止/阶数、直达/反射 FIR 状态/taps/maxErr；A2b 另输出每扬声器候选镜面（planes）与验证后的反射 taps（镜像源/反射点/米制路径/延迟/材质/`specular`/`scatter`/增益）；另输出房间感知反射延迟上限 order1/2/3/4 与 historySafe。接收器播放时日志另输出活动反射 tap 数（最多每 5 s 一次）及 `scatterTaps/scatterE/scatterDrop*`，以及 `wet points/physical/active/ghosts`（动态 wet 点布局）；另输出 `openal sourceLimit=... budget=...`（引擎已打开时） |
-| `/cinema_acoustics paths [order]` | A3-R1 诊断：用真实 `ReflectionProbe`/`OcclusionScanner` 统计 2..order 阶镜像路径数、最大延迟、最强增益、visits 和求解耗时；`order` 范围 2–5，默认 3，每扬声器 cap 256；统计包含 LFE 声道；同时输出当前阶延迟上限、逐扬声器 `dropped` 和总计 `delayDropped`。只打印统计；geometric late bus 由 `lateReverb` 开关单独启用。S1b 起输出 `scattering=ON/OFF` 和 `strongestScatter`；`scattering` 开关关闭时为 specular only |
+| `/cinema_acoustics` | 声学诊断：输出当前声学世界尺度（`scale=... m/block`）、空气吸收配置（开关/温度/湿度/压力）、房间平面/米制尺寸/体积/表面积、材质吸收/散射（`alpha=low/mid/high scattering=low/mid/high`）、Fitzroy RT60（含 x/y/z 轴对面积与平均吸收）、fill 状态/覆盖率、听者和附近扬声器、空气/遮挡/直达 FIR 状态与 `openal sourceLimit/budget`。另输出 `Order 2-4 reflections` 开关/target/sourceGain/effective、R/r_c、房间感知反射延迟上限 order1/2/3/4 与 historySafe、每扬声器候选镜面（planes）与一阶反射 taps（镜像源/反射点/米制路径/延迟/材质/`specular`/`scatter`/增益）。接收器播放时日志另输出活动反射 tap 数、`scatterTaps/scatterE/scatterDrop*`、`wet points/physical/active/ghosts`（离散 fallback 的动态 wet 点布局） |
+| `/cinema_acoustics paths [order]` | 诊断：用真实 `ReflectionProbe`/`OcclusionScanner` 统计 2..order 阶镜像路径数、最大延迟、最强增益、visits 和求解耗时；`order` 范围 2–5，默认 3，每扬声器 cap 256；统计包含 LFE 声道；同时输出当前阶延迟上限、逐扬声器 `dropped` 和总计 `delayDropped`。只打印统计；`lateReverb` 控制 late 路径，`scattering` 控制散射分流；输出 `scattering=ON/OFF` 和 `strongestScatter`，关闭时为 specular only |
 | `/cinema_acoustics scattering [on\|off\|toggle]` | S1a/S1b 散射 A/B 开关：不带参数或 `toggle` 切换，`on`/`off` 显式设置；写入 `config/cinema.json` 的 `scatteringEnabled`，并打印 `effective` 与 `lateReverb` 状态。实际生效需要 `lateReverb=on`；关闭时一阶和 order-2/3/4 镜面系数回到旧公式 |
 | `/cinema_acoustics materialeq [on\|off\|toggle]` | A3-D1 late tap 三带材质 PEQ A/B 开关：写入 `config/cinema.json` 的 `lateMaterialEq`（默认 false），打印 `effective` 与 `lateReverb` 状态。关闭时恢复旧 one-pole + mean(high) damping；开启时 late bus 使用 low shelf / mid peak / high shelf 三段 PEQ，距离 one-pole 不再含材质高频 |
-| `/cinema_acoustics wetdebug [on\|off\|toggle]` | 调试：在世界中显示所有音频 source。蓝色=direct 物理扬声器，红色=一阶/premium 反射 source，绿色=物理 wet 点，紫色=专用 LFE wet 点（每个 LFE 扬声器一个，120 Hz 低通、只收 `scatter:3`），黄/橙/品红/青=1/2/3/4 阶 wet ghost，灰色=未激活 wet 槽位。ghost/反射标记会沿方向夹到第一面墙前，避免被墙挡住；物理扬声器和 LFE 保持真实位置。只影响渲染，不改变声学 |
+| `/cinema_acoustics wetdebug [on\|off\|toggle]` | 调试：在世界中显示离散/fallback 路径的音频 source（R2 矩阵卷积输出不在此 overlay 中）。蓝色=direct 物理扬声器，红色=一阶/premium 反射 source，绿色=物理 wet 点，紫色=专用 LFE wet 点（每个 LFE 扬声器一个，120 Hz 低通、只收 `scatter:3`），黄/橙/品红/青=1/2/3/4 阶 wet ghost，灰色=未激活 wet 槽位。ghost/反射标记会沿方向夹到第一面墙前，避免被墙挡住；物理扬声器和 LFE 保持真实位置。只影响渲染，不改变声学 |
 | `/cinema_acoustics reloadmaterials` | 重新读取 `config/cinema-acoustic-materials.json`，清空材质 filter 缓存并使 `AcousticScene` 失效；文件缺失时生成默认 JSON。非法 JSON 会回退内置表并报错/记录日志 |
 | `/cinema_ir [seconds]` | 通过 OpenAL Soft loopback 设备离线测量当前接收器/听者位置的 IR（默认 5 s，范围 1–30 s），输出 mono 48 kHz 24-bit WAV 到 `<game>/cinema-ir/ir-<stamp>.wav`；优先 float32 loopback capture + float32 source buffer，不支持时回退 16-bit；测量后保留 **5 s** 尾音（`LoopbackIrEngine.TAIL_SECONDS=5.0`）；不经过系统 APO、不占用正在播放的硬件 context。M0 用作高频参考 |
-| `/cinema_ir export` | 用同一 OpenAL Soft loopback 输出**听者位置 mono IR**（48 kHz 24-bit）到 `<game>/cinema-ir/ir-export-<stamp>.wav`；渲染使用当前 R1 direct RIR、R2 6×N late 矩阵（含 R4 bands/连续尾）、R3 low RIR + 521 Hz LR4，后台写盘，不影响播放 |
-| `/cinema_m0 export [name] [margin]` | 导出 M0 PFFDTD 离线验证包到 `<game>/cinema-m0/<name>-<stamp>/`：`voxels.bin`（CM0V v1）、`scene.json`（听者/当前接收器附近 32 m 内的扬声器/房间诊断/三带材质）、`pffdtd/model.json`（体素固/空界面→朝空气三角面）、`pffdtd/materials.json`（11 倍频程吸声）。`margin` 默认 8（0–32），只取听者 + 接收器附近扬声器，不使用检测房间盒；只读诊断，不改变播放。流程见 [design/M0-PFFDTD-VALIDATION.md](design/M0-PFFDTD-VALIDATION.md) |
+| `/cinema_ir export` | 用同一 OpenAL Soft loopback 输出**听者位置 mono IR**（48 kHz 24-bit）到 `<game>/cinema-ir/ir-export-<stamp>.wav`；渲染使用当前 R1 direct RIR、R2 6×N late 矩阵（含 8 带 / 连续尾；矩阵长度 2.5 s）、R3 low RIR + 521 Hz LR4，后台写盘，不影响播放 |
+| `/cinema_ir dump` | 把当前统一 late tap 列表、EDR profile 和完整声学快照写到 `<game>/cinema-ir/debug/latest/`（`meta.txt`、`taps.txt`、`profile.txt`、`snapshot.bin`），供 `OfflineRirRebuildTest` 等离线重建 |
+| `/cinema_rir [status\|info]` | 查看 R1 direct RIR / R2 late 状态、kernel taps/分区、solver、每 block 耗时、latency、room/speaker 版本 |
+| `/cinema_rir on\|off\|reset` | 运行时切换 R1 continuous direct RIR（默认 ON；`on/off` 在下一 audio block 生效，`reset` 清空卷积历史） |
+| `/cinema_rir late [on\|off]` | 切换 R2 late physical 映射（默认 ON；关闭后回退离散物理 late / wet sources） |
+| `/cinema_rir diffraction [on\|off\|gain <dB>]` | R5 单边缘 Maekawa 绕射近似（默认 OFF）：写入 `config/cinema.json` 的 `diffractionEnabled` / `diffractionGainDb`（gain 范围 -24..+12 dB，默认 0），在下次 reflection 更新生效；不带参数查看状态与 active taps。仅产生 `diff:` early taps，不进入 diffuse late bins |
+| `/cinema_rir low [on\|off\|gain <dB>\|clear]` | R3 低频路径：`on` 需要先加载低 RIR set，`off` 关闭，`gain` 调整（-24..+24 dB），`clear` 关闭并清空已加载 set |
+| `/cinema_rir low ard` | 后台求解当前接收器/听者的 ARD 低频 RIR（默认 5 s）：房间可分解为多个 box 时使用 `ArdMultiBoxWaveRirSolver`（GPU 多盒），否则使用单盒 `ArdWaveRirSolver`；完成后加载并校准 80–521 Hz 电平。结果经 `/cinema_rir low on` 启用 |
+| `/cinema_m0 export [name] [margin]` | 导出 M0 PFFDTD 离线验证包到 `<game>/cinema-m0/<name>-<stamp>/`：`voxels.bin`（CM0V v1）、`scene.json`（听者/当前接收器附近 32 m 内的扬声器/房间诊断/三带材质）、`pffdtd/model.json`（体素固/空界面→朝空气三角面）、`pffdtd/materials.json`（11 倍频程吸声）。`margin` 默认 8（0–32），只取听者 + 接收器附近扬声器，不使用检测房间盒；只读诊断，不改变播放。流程见 [acoustics/stages/M0-PFFDTD-VALIDATION.md](acoustics/stages/M0-PFFDTD-VALIDATION.md) |
+
+> 声学默认开关：R1/R2/R3 与 `lateReverb`/`scattering`/`rayTracing` 默认开启，
+> 可用 `-Dcinema.audio.rir=false`、`-Dcinema.audio.lateRir=false`、
+> `-Dcinema.audio.r3low=false` 回退；CUDA FIR（`-Dcinema.audio.cuda=true`）、
+> CUDA specular（`-Dcinema.audio.cudaSpecular=true`）默认关闭。
+> 旧的 `/cinema_rir low <bundle|wav>`、`low all <bundle>` 命令已不存在，
+> 当前由 `low ard` 生成低频 RIR。
 
 ## 5. 手动 / 自动测试
 

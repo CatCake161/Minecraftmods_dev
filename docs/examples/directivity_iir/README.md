@@ -1,6 +1,6 @@
 # Directivity IIR Budget Study
 
-Offline feasibility harness for the planned "directivity IIR" (TODO R7):
+Offline feasibility harness for the planned "directivity IIR" (historical TODO R7):
 how many RBJ biquad sections are needed to reproduce
 `SpeakerDataProfile.gainDb(horizontal, vertical, frequency)` for real
 measured speakers.
@@ -25,7 +25,7 @@ not touch any production code path.
 ## Run
 
 ```powershell
-$env:JAVA_HOME='C:\Users\Whuch\.jdks\openjdk-26.0.2.1'
+$env:JAVA_HOME='<path-to-jdk-25+>'
 .\gradlew.bat directivityIirReport --console=plain --no-daemon --args="--out build/reports/directivity.md"
 ```
 
@@ -67,4 +67,4 @@ and that a known 2-section target is recovered to < 0.1 dB:
 - `src/test/java/com/example/cinema/client/media/audio/speaker/DirectivityIirFitTest.java`
   - fitter regression test (runs in `gradlew build`).
 
-Results are written to `docs/design/DIRECTIVITY-IIR-BUDGET.md`.
+Results are written to `docs/acoustics/reference/DIRECTIVITY-IIR-BUDGET.md`.

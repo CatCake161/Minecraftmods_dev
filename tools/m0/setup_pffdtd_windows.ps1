@@ -6,7 +6,7 @@
 # This installs a conda environment, clones PFFDTD, applies the Windows/NumPy
 # compatibility patches, and smoke-tests the Python engine.  It does NOT need
 # WSL, Linux or CUDA.  The trade-off is speed: see
-# docs/design/M0-PFFDTD-VALIDATION.md.
+# docs/acoustics/stages/M0-PFFDTD-VALIDATION.md.
 
 $ErrorActionPreference = "Stop"
 

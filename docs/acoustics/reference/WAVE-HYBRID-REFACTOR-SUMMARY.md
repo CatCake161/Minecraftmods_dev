@@ -8,7 +8,7 @@
 > 当前代码实际完成度见 [REFACTOR-REVIEW-RECORD-2026-12-02.md](../../archive/REFACTOR-REVIEW-RECORD-2026-12-02.md)。
 > 相关待办：`docs/TODO.md` 的 R7 GPU 声学管线、[DIRECTIVITY-IIR-BUDGET.md](DIRECTIVITY-IIR-BUDGET.md)、
 > [CUDA-SPECULAR-SOLVER.md](CUDA-SPECULAR-SOLVER.md)。M0 离线验证的操作步骤见
-> [M0-PFFDTD-VALIDATION.md](../M0-PFFDTD-VALIDATION.md)；分阶段重构执行计划见
+> [M0-PFFDTD-VALIDATION.md](../stages/M0-PFFDTD-VALIDATION.md)；分阶段重构执行计划见
 > [ACOUSTIC-REFACTOR-PLAN.md](../ACOUSTIC-REFACTOR-PLAN.md)。
 
 ## 0. 一句话方向
@@ -194,7 +194,7 @@ M0 的工具链已经落地，不需要改生产代码就能跑：
 - `tools/m0/assemble.py` 用 LR4 在 fc≈600–800 Hz 拼接 FDTD 低频与实测高频，输出盲听 A/B。
 
 完整操作步骤、资源估算、盲听协议与判定规则见
-[M0-PFFDTD-VALIDATION.md](../M0-PFFDTD-VALIDATION.md)。
+[M0-PFFDTD-VALIDATION.md](../stages/M0-PFFDTD-VALIDATION.md)。
 
 ## 8. 主要难点（按风险排序）
 

@@ -1,8 +1,9 @@
 # 声学处理重构执行计划（连续 RIR + UPOLS）
 
-> 状态：**R0、M0、R1、R2、R3、R4a–R4d0 已完成；R1/R2/R3/R4 全部保持 opt-in，生产默认未切换。**
-> 本文定义目标、接口、迁移顺序和验收门槛；下一步是 R4d1 / R4e / R4f。
-> 不改任何生产代码、配置默认值或声学行为。
+> 状态（2026-12-15）：**R0、M0、R1、R2、R3、R4a–R4d0b 已完成；R1/R2/R3 与 R4/R5 高频路径默认开启**
+> （见 [docs/README.md](../README.md)）；**R5 进行中**，当前权威记录见
+> [R5-ACOUSTIC-OVERHAUL.md](R5-ACOUSTIC-OVERHAUL.md)。本文保留总体目标、接口、迁移顺序与验收门槛；
+> “不改默认值”为本文编写阶段的原则，后续默认值变更以 R5/TODO 为准。
 >
 > 依据：[HANDOFF.md](../archive/HANDOFF-P1-A3.md)（分支/验收/汇报规则）、
 > [WAVE-HYBRID-REFACTOR-SUMMARY.md](reference/WAVE-HYBRID-REFACTOR-SUMMARY.md)（方向与公式）、
@@ -13,15 +14,21 @@
 
 > **已确认（2026-12-03）**：先做 R0；`fc = 521 Hz`；RIR 长度 **5 s**；
 > 空间输出格式尚未锁死，R1 前再定（建议先做每扬声器 RIR 的 parity）。
-> R0 基线见 [R0-BASELINE-2026-12-03.md](R0-BASELINE-2026-12-03.md)。
+> R0 基线见 [R0-BASELINE-2026-12-03.md](stages/R0-BASELINE-2026-12-03.md)。
 >
 > **进度（2026-12-04）**：R1 direct RIR、R2 late RIR、R3 low RIR 已完成并由用户
 > 游戏内验收；R4a–R4d0 已完成（peak/diffuse、scatter continuation、6 带、tap EQ、
 > GPU EDR 连续尾、`/cinema_ir export`）。详见
-> [R1-RIR-CORE-2026-12-03.md](R1-RIR-CORE-2026-12-03.md)、
-> [R2-LATE-RIR-2026-12-03.md](R2-LATE-RIR-2026-12-03.md)、
-> [R3-WAVE-RIR-2026-12-03.md](R3-WAVE-RIR-2026-12-03.md)、
-> [R4-HF-2026-12-03.md](R4-HF-2026-12-03.md)。
+> [R1-RIR-CORE-2026-12-03.md](stages/R1-RIR-CORE-2026-12-03.md)、
+> [R2-LATE-RIR-2026-12-03.md](stages/R2-LATE-RIR-2026-12-03.md)、
+> [R3-WAVE-RIR-2026-12-03.md](stages/R3-WAVE-RIR-2026-12-03.md)、
+> [R4-HF-2026-12-03.md](stages/R4-HF-2026-12-03.md)。
+>
+> **进度（2026-12-05 / 12-15 更新）**：统一高频 RIR 已取消 early/late 播放分流，
+> 矩阵长度提升到 2.5 s，子带扩为 8 带（250/500 + 6 高频）；RT early field、
+> GPU specular order 1–3（opt-in）、RT/GPU 扬声器指向性、per-speaker late top-2、
+> 单边缘 Maekawa 绕射（opt-in）与 GPU-ARD multibox 已在 R5 落地。
+> 详见 [R5-ACOUSTIC-OVERHAUL.md](R5-ACOUSTIC-OVERHAUL.md)。
 
 ## 0. 一句话
 
@@ -51,9 +58,9 @@ FFmpeg 解码
 
 | 组件 | 当前职责 | 规模 |
 | :--- | :--- | :--- |
-| `AvReceiverPlayback` | 房间/扬声器/反射/晚期调度、FIR、wet 布局 | **3496 行** |
-| `CinemaAudioEngine` | 128 source 预算、direct/reflection/wet、FIR、限幅 | **2993 行** |
-| `LateReflectionBus` | 6 声道、262144 frame 历史、1024 tap、24 wet 点 | **721 行** |
+| `AvReceiverPlayback` | 房间/扬声器/反射/晚期调度、FIR、wet 布局（含 R5 RT/ARD 接入） | **4264 行** |
+| `CinemaAudioEngine` | 128 source 预算、direct/reflection/wet、FIR/RIR、限幅 | **3550 行** |
+| `LateReflectionBus` | 6 声道、262144 frame 历史、1024 tap、24 wet 点 | **751 行** |
 | `WetLayout` | 物理 + 1/2/3/4 阶 ghost 聚类，上限 24 点 | — |
 | `ScatterRayBudget` / `ScatterAccumulator` | 散射 ray 预算/能量聚合 | — |
 
@@ -300,7 +307,7 @@ feature flag 后面，不直接删。
 **用户决定（2026-12-03）**：R0 **不做 A/B**，**不记录 CPU**。
 
 **退出标准**：房间/引擎基线数据齐全，用户确认场景；没有这一步，不进入 R1。
-R0 已完成，见 [R0-BASELINE-2026-12-03.md](R0-BASELINE-2026-12-03.md)。
+R0 已完成，见 [R0-BASELINE-2026-12-03.md](stages/R0-BASELINE-2026-12-03.md)。
 
 ### R1：RIR 数据模型 + UPOLS + LR4（先 parity）
 
@@ -308,7 +315,7 @@ R0 已完成，见 [R0-BASELINE-2026-12-03.md](R0-BASELINE-2026-12-03.md)。
 
 - 新增 `SpatialRir`、`PartitionedConvolver`、`Lr4Crossover`、`LegacyBakeSolver`；
 - 把现有 direct/reflection/late tap 烘焙成 RIR；
-- 用 feature flag `rirEngineEnabled`（默认 **false**）切换；
+- 用 feature flag `rirEngineEnabled`（当时默认 **false**；R4d0b 起默认 true）切换；
 - 保留现有路径作为对照。
 
 **进展（2026-12-03）**：`SpatialRir`、`PartitionedConvolver`、`Lr4Crossover`、
@@ -316,7 +323,7 @@ R0 已完成，见 [R0-BASELINE-2026-12-03.md](R0-BASELINE-2026-12-03.md)。
 留作 R2）、`RirDirectPath`（direct 播放接入）已实现并通过 30 项离线测试；
 direct parity 误差 < `1e-6`（约 `-120 dB`）。播放端用
 `-Dcinema.audio.rir=true` 显式开启，默认仍走旧路径；尚未做游戏内 A/B 和
-5 s 实时 CPU 测试。详见 [R1-RIR-CORE-2026-12-03.md](R1-RIR-CORE-2026-12-03.md)。
+5 s 实时 CPU 测试。详见 [R1-RIR-CORE-2026-12-03.md](stages/R1-RIR-CORE-2026-12-03.md)。
 
 **已定（2026-12-03 用户选择）**：R1 parity 使用**每物理扬声器对角 RIR**；
 反射/晚场仍走旧路径，R2 再替换。播放引擎已按 2048 帧分块，接入时使用
@@ -348,8 +355,9 @@ direct parity 误差 < `1e-6`（约 `-120 dB`）。播放端用
 source；矩阵未就绪时回退离散物理晚场。早反不参与。
 
 实测：`path RIR`、late `4.3–5.1 ms/block`（约 `10–12%` 单核，低于离散物理
-late 的 `6.5 ms`）、首次烘焙 `413 ms / 2278 taps`、无错误。R2 保留 opt-in，
-不改为生产默认。详见 [R2-LATE-RIR-2026-12-03.md](R2-LATE-RIR-2026-12-03.md)。
+late 的 `6.5 ms`）、首次烘焙 `413 ms / 2278 taps`、无错误。R2 当时保留 opt-in；
+R4d0b 起 `lateReverb` / `lateRir` 默认开启，R5 矩阵长度为 2.5 s。
+详见 [R2-LATE-RIR-2026-12-03.md](stages/R2-LATE-RIR-2026-12-03.md)。
 
 **退出标准**：
 
@@ -373,8 +381,9 @@ late 的 `6.5 ms`）、首次烘焙 `413 ms / 2278 taps`、无错误。R2 保留
 source 1–9 的 5 s FDTD 低频 RIR 已生成；`/cinema_rir low all <bundle>` 加载
 native RIR 并接入 direct low path：全局 first-arrival `221` samples 对齐、
 direct/R2 late LR4 高通、FDTD 低频混入 physical speaker。用户确认全部通过；
-R3 保留 opt-in，不改为生产默认。详见
-[R3-WAVE-RIR-2026-12-03.md](R3-WAVE-RIR-2026-12-03.md)。
+R3 当时保留 opt-in；R4d0b 起 `r3low` 默认开启（需先加载/求解低 RIR set；R5 用
+`/cinema_rir low ard` 生成）。详见
+[R3-WAVE-RIR-2026-12-03.md](stages/R3-WAVE-RIR-2026-12-03.md)。
 
 **退出标准**：
 
@@ -400,7 +409,7 @@ R3 保留 opt-in，不改为生产默认。详见
 按相邻频带过渡替换 RT 晚场的启发式 damping/材质中高频段。R4d0 在 CUDA
 kernel 内归约 `channel × timeBin × band` EDR，并用它驱动 `LateRirComposer`
 的连续 6 带扩散尾；FOA 与独立 GPU Peak Buffer 仍未开始。详见
-[R4-HF-2026-12-03.md](R4-HF-2026-12-03.md)。
+[R4-HF-2026-12-03.md](stages/R4-HF-2026-12-03.md)。
 
 **退出标准**：
 
@@ -408,11 +417,16 @@ kernel 内归约 `channel × timeBin × band` EDR，并用它驱动 `LateRirComp
 - 与 R3 低频拼接无断层；
 - 用户游戏内验收通过。
 
-### R5（可选）：GPU-ARD + 删除旧路径
+### R5（原计划：GPU-ARD + 删除旧路径）
+
+> 2026-12-06 起 R5 发展为更完整的 R5 acoustic overhaul
+> （见 [R5-ACOUSTIC-OVERHAUL.md](R5-ACOUSTIC-OVERHAUL.md)，当前权威）：multibox ARD、
+> RT 修正、specular、绕射、指向性、统一高频 RIR、8 带。本文原列的“删除旧路径”尚未执行，
+> 离散 late bus / wet layout / scatter 预算保留为 fallback。
 
 范围：
 
-- `ArdWaveRirSolver` 替换 FDTD；
+- `ArdWaveRirSolver` / `ArdMultiBoxWaveRirSolver` 替换 FDTD（离线/预计算）；
 - 删除 R2 已替换的离散 late bus / wet layout / scatter 预算；
 - 更新文档和配置。
 
@@ -474,7 +488,7 @@ kernel 内归约 `channel × timeBin × band` EDR，并用它驱动 `LateRirComp
 1. **空间输出格式**：每扬声器 RIR（推荐先做 parity），还是 FOA 4 通道？
 2. **目标硬件 / 非 NVIDIA fallback**：RTX 3060/4060 级？波动/光追不可用时回退几何？
 3. **M0 的位置**：R1 parity 之后，还是 R2 之后？
-4. **feature flag 默认值**：`rirEngineEnabled` 默认 false，确认？
+4. ~~**feature flag 默认值**：`rirEngineEnabled` 默认 false，确认？~~ 已解决：R1/R2/R3 默认开启（R4d0b 起），可用 `-Dcinema.audio.*=false` 回退。
 5. ~~**5 s RIR 的获取方式**~~：已解决，`LoopbackIrEngine.TAIL_SECONDS`
    从 `1.5` 改为 `5.0`；新的 `/cinema_ir` 会保留 5 s 尾音。
 
@@ -487,28 +501,30 @@ kernel 内归约 `channel × timeBin × band` EDR，并用它驱动 `LateRirComp
 
 ## 10. 下一步
 
-R0/R1/R2/R3 已完成：R1 direct parity 通过，R2 late 连续 RIR 与 R3 低频 FDTD
-均通过用户游戏内验收。下一步：
+截至 2026-12-15：R0–R4 已完成，R5 进行中（见 [R5-ACOUSTIC-OVERHAUL.md](R5-ACOUSTIC-OVERHAUL.md)
+与 [TODO.md](../TODO.md) §1）。后续重点：
 
-1. 进入 R4：修正光追、子带能量、镜面/漫反射混合、EDR + Peak、BTMS/UTD
-   棱边绕射 + 扬声器指向性；
-2. R3c 准实时低 RIR 重算作为 R4 前后的可选优化；
-3. 每完成一个阶段，按 §6 提交数据并等待游戏内验收，不自行推进下一阶段。
+1. 完成 R5 收尾（late matrix 默认 trim、specular A/B/墙面验证、RT 大网格回退与缓存失效测试、
+   multibox 重采样 A/B 等）；
+2. R4d1 FOA/GPU Peak、完整 BTMS/UTD 棱边绕射、early tap 完整 speaker FIR/指向性评估；
+3. R3c 准实时低 RIR 重算作为可选优化；
+4. 离线 FDTD 10 kHz 验证（用户计划，未开始，见 [FDTD-VALIDATION-2026-12-05.md](stages/FDTD-VALIDATION-2026-12-05.md)）。
 
 ## 11. 额外优化：CUDA
 
-> 记录时间：2026-12-03。当前 CUDA 只覆盖旧 FIR 和 order≥3 光追；
-> R1/R2 新 RIR 卷积仍是 CPU。以下为后续可选优化，不改变当前 R2 验收范围。
+> 记录时间：2026-12-03；2026-12-15 更新状态。CUDA 覆盖可选 FIR、光追、specular、
+> ARD multibox；R1/R2 实时 RIR 卷积仍是 CPU Java FFT。以下为后续可选优化，不改变当前验收范围。
 
 ### 11.1 当前实际使用
 
 | 项 | 状态 |
 | :--- | :--- |
-| `CudaFirBackend` / `fir_conv.ptx` | direct + reflection 4096-tap FIR；仅 `-Dcinema.audio.cuda=true` |
-| `CudaRayTracer` / `rt_trace.ptx` | order≥3 扩散晚场；需 `lateReverb + scattering + rayTracing` 且 GPU 可用 |
-| `CudaSpecularSolver` / `rt_specular.ptx` | 已实现/有测试，**未接入生产** |
+| `CudaFirBackend` / `fir_conv.ptx` | direct + reflection 4096-tap FIR；仅 `-Dcinema.audio.cuda=true`（默认 CPU） |
+| `CudaRayTracer` / `rt_trace.ptx` | order≥3 扩散晚场 + order 1–2 NEE early field + 8 带 EDR；`rayTracing` 默认开启，GPU 不可用时回退 CPU/镜像路径 |
+| `CudaSpecularSolver` / `rt_specular.ptx` | **已通过 `CudaSpecularPath` 接入**（opt-in `-Dcinema.audio.cudaSpecular=true`，order 1–3；CPU order-1 始终发布） |
+| `ArdMultiBoxCudaSolver` / `ard_multibox.ptx` | R5 GPU-ARD multibox 低频 RIR（`/cinema_rir low ard`，单盒回退 `ArdWaveRirSolver`） |
 | R1 `PartitionedConvolver` | CPU Java FFT |
-| R2 `MatrixPartitionedConvolver` | CPU Java FFT；实测 late 约 4.3–5.1 ms/block、10–12% 单核 |
+| R2 `MatrixPartitionedConvolver` | CPU Java FFT；矩阵长度 2.5 s / 8 带 |
 
 ### 11.2 优先优化项
 
@@ -536,10 +552,11 @@ R0/R1/R2/R3 已完成：R1 direct parity 通过，R2 late 连续 RIR 与 R3 低�
    - on-device ping-pong tap bins、时间累积、GPU 发布；
    - 减少 readback 和 CPU `RtLateFieldBins` 折叠；
    - 为 R4 的修正光追/EDR/绕射留接口；
-   - R4d0 已加 `channel × timeBin × band` EDR（6 带原子累加）；
+   - R4d0 已加 `channel × timeBin × band` EDR（R5 扩为 8 带原子累加）；
      后续可改为 per-block shared reduction，并扩展 FOA `W/X/Y/Z`。
-7. **`CudaSpecularSolver` 接入**
-   - 作为 GPU 镜面路径求解器（order 2–3）接入，替代/补充 CPU image source；
+7. **`CudaSpecularSolver` 接入（已完成，opt-in）**
+   - 作为 GPU 镜面路径求解器（order 1–3，`CudaSpecularPath`）接入，替代/补充 CPU image source；
+   - 默认由 `-Dcinema.audio.cudaSpecular=true` 开启；CPU order-1 始终发布；
    - 确定性、无采样方差；保留 CPU 精确解作为 parity。
 8. **PTX/驱动兼容性**
    - 当前 `rt_trace.ptx` / `rt_specular.ptx` 为 `.version 8.7` / `.target sm_75`，

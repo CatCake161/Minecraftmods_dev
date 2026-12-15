@@ -4,7 +4,7 @@
 > **已归档（历史）。当前入口：[../README.md](../README.md)。**
 > 本文件不再维护“当前状态”，仅用于追溯。
 > 状态：**S1a + S1b + A3-D1 + S2a + S2b + 动态 ray 预算 + 频率相关散射 + JSON 材质表 + wet 动态点布局（物理扬声器 + 反射 ghost）已实现（2026-11-21）**，`.\gradlew.bat check`（JDK 26）通过；**游戏内听感验收待做**。
-> 关联任务：[TODO.md](../TODO.md) 的 A3-S1 / A3-D1；声学算法背景见 [AUDIO-ACOUSTICS.md](../design/reference/AUDIO-ACOUSTICS.md) §7.3 / §7.5；wet 动态点细节见 [A3-WET-GHOST-LAYOUT.md](A3-WET-GHOST-LAYOUT.md)。
+> 关联任务：[TODO.md](../TODO.md) 的 A3-S1 / A3-D1；声学算法背景见 [AUDIO-ACOUSTICS.md](../acoustics/reference/AUDIO-ACOUSTICS.md) §7.3 / §7.5；wet 动态点细节见 [A3-WET-GHOST-LAYOUT.md](A3-WET-GHOST-LAYOUT.md)。
 >
 > 本文描述做法、顺序、验收和风险。S1a/S1b/D1/S2a/频率相关散射的代码已落地，但最终听感、默认值仍以游戏内 A/B 为准。
 

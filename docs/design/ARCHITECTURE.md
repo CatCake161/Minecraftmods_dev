@@ -2,12 +2,13 @@
 
 > 本文定义客户端的**目标目录结构**与**线程/数据流边界**。
 >
-> 状态（2026-11-12）：目标结构（含 `audio` 中度拆分、`fir` → `acousticfir`）已确认，
-> **代码已按本文迁移完成**。`client/audio` 已并入 `client/media/audio`，
-> `client/media` 根只保留编排类；本次迁移为纯包移动，声学行为与默认值未变。
+> 状态（2026-12-15）：2026-11-12 的目录迁移（含 `audio` 中度拆分、`fir` → `acousticfir`）已完成，
+> `client/audio` 已并入 `client/media/audio`，`client/media` 根只保留编排类。
+> 此后 R1–R5 在 `media/audio` 下新增 `rir/`、`ir/`、`m0/` 以及 `dsp/`、`acoustics/` 中的
+> 光追/绕射/高频/CUDA 类，见 §2.1 与 §2.2。
 >
 > 相关文档：[项目规划](../PLANNING.md)、[交接清单](../archive/HANDOFF-P1-A3.md)、
-> [音频声学设计](reference/AUDIO-ACOUSTICS.md)、[AV Receiver](AV-RECEIVER.md)。
+> [音频声学设计](../acoustics/reference/AUDIO-ACOUSTICS.md)、[AV Receiver](AV-RECEIVER.md)。
 
 ## 1. 分层原则
 
@@ -50,69 +51,70 @@ client/media/
 │  ├─ playback/
 │  │  ├─ CinemaAudioEngine.java   // 音频线程、DSP 执行、OpenAL source
 │  │  ├─ MinecraftOpenAl.java     // OpenAL context/device 接入
+│  │  ├─ OutputLimiter.java       // 输出限幅
 │  │  └─ ReflectionSource.java    // premium 反射 tap DTO（暂留，见 2.2）
 │  ├─ decode/
 │  │  └─ StreamingAudioDecoder.java
-│  ├─ dsp/                        // 通用信号处理原语
-│  │  ├─ Fft.java
-│  │  ├─ Biquad.java
-│  │  ├─ FirProcessor.java
-│  │  ├─ MinimumPhaseFir.java
-│  │  ├─ MinimumPhaseFirDesigner.java
-│  │  └─ StereoUpmixer.java
+│  ├─ dsp/                        // 通用信号处理原语 + CUDA/RT/EDR
+│  │  ├─ Fft.java / Biquad.java / FirProcessor.java
+│  │  ├─ MinimumPhaseFir.java / MinimumPhaseFirDesigner.java
+│  │  ├─ StereoUpmixer.java / SurroundDownmix.java
+│  │  ├─ HighFrequencyBands.java / HighFrequencyBandEq.java
+│  │  ├─ RtLateFieldBins.java / RtPeakSplit.java
+│  │  ├─ FirBackend.java / CpuFirBackend.java / CudaFirBackend.java
+│  │  └─ CudaContext / CudaRayTracer / CudaSpecularSolver / ArdCudaSolver / ArdMultiBoxCudaSolver
 │  ├─ acoustics/
 │  │  ├─ room/                    // 房间盒体、材质、表面、检测
-│  │  │  ├─ AcousticRoom.java
-│  │  │  ├─ RoomDetector.java
-│  │  │  ├─ RoomFill.java
-│  │  │  ├─ RoomFloodFill.java
-│  │  │  ├─ AcousticSurface.java
-│  │  │  ├─ AcousticMaterial.java
-│  │  │  ├─ AcousticMaterials.java
-│  │  │  ├─ AxisAbsorption.java
-│  │  │  └─ ReflectionSurfaceMerger.java
+│  │  │  ├─ AcousticRoom.java / RoomDetector.java / RoomFill.java
+│  │  │  ├─ RoomFloodFill.java / AcousticSurface.java
+│  │  │  ├─ AcousticMaterial.java / AcousticMaterials.java
+│  │  │  └─ AxisAbsorption.java / ReflectionSurfaceMerger.java
 │  │  ├─ scene/                   // 不可变场景快照
-│  │  │  ├─ AcousticScene.java
-│  │  │  ├─ RoomAcousticSnapshot.java
-│  │  │  ├─ AcousticListener.java
-│  │  │  └─ AcousticSpeaker.java
-│  │  ├─ geometry/                // 镜像面与镜像源
-│  │  │  ├─ Point3.java
-│  │  │  ├─ MirrorPlane.java
-│  │  │  ├─ MirrorPlaneDiscovery.java
-│  │  │  ├─ ImageSourceSolver.java
-│  │  │  ├─ ImageSourcePathSolver.java
-│  │  │  └─ ReflectionProbe.java
-│  │  ├─ path/                    // tap 数据与延迟预算
-│  │  │  ├─ ReflectionTap.java
-│  │  │  ├─ ReflectionPathTap.java
-│  │  │  ├─ ReflectionDelayLimit.java
-│  │  │  └─ ReflectionDelayBudget.java
+│  │  │  ├─ AcousticScene.java / RoomAcousticSnapshot.java
+│  │  │  └─ AcousticListener.java / AcousticSpeaker.java
+│  │  ├─ geometry/                // 镜像面、镜像源、体素与绕射
+│  │  │  ├─ Point3.java / MirrorPlane.java / MirrorPlaneDiscovery.java
+│  │  │  ├─ ImageSourceSolver.java / ImageSourcePathSolver.java / ReflectionProbe.java
+│  │  │  ├─ AcousticVoxelGrid.java          // RT/GPU 体素快照（R5）
+│  │  │  └─ EdgeDiffractionSolver.java      // 单边缘 Maekawa 近似（R5，opt-in）
+│  │  ├─ path/                    // tap 数据、延迟预算、散射/直达延迟
+│  │  │  ├─ ReflectionTap.java / ReflectionPathTap.java
+│  │  │  ├─ ReflectionDelayLimit.java / ReflectionDelayBudget.java
+│  │  │  └─ AcousticScattering.java / DiffuseRaySampler.java / DirectPropagationDelay.java
 │  │  └─ propagation/             // 空气吸收与遮挡
-│  │     ├─ AirAbsorption.java
-│  │     ├─ OcclusionScanner.java
-│  │     ├─ OcclusionProfile.java
-│  │     └─ OcclusionResult.java
+│  │     ├─ AirAbsorption.java / OcclusionScanner.java
+│  │     └─ OcclusionProfile.java / OcclusionResult.java
 │  ├─ speaker/                    // 设备数据与扬声器/低音炮模型
-│  │  ├─ SpeakerDataProfile.java
-│  │  ├─ SpeakerDataRegistry.java
-│  │  ├─ SpeakerDataAssignments.java
-│  │  ├─ SpeakerDirectivityService.java
-│  │  ├─ SubwooferAcoustics.java
-│  │  └─ SubwooferBand.java
+│  │  ├─ SpeakerDataProfile.java / SpeakerDataRegistry.java
+│  │  ├─ SpeakerDataAssignments.java / SpeakerDirectivityService.java
+│  │  └─ SubwooferAcoustics.java / SubwooferBand.java
 │  ├─ acousticfir/                // 声学 FIR 配方，不是 FIR 实现
-│  │  ├─ CommonAcousticFirProfile.java
-│  │  ├─ CommonAcousticFirDesigner.java
-│  │  ├─ CommonAcousticFirService.java
-│  │  └─ MaterialReflectionCurve.java
-│  ├─ reflection/                 // 反射渲染与几何晚期总线
-│  │  ├─ LateReflectionBus.java
-│  │  ├─ LateReflectionSettings.java
-│  │  ├─ LateReflectionTarget.java
-│  │  └─ Vbap.java
+│  │  ├─ CommonAcousticFirProfile.java / CommonAcousticFirDesigner.java
+│  │  ├─ CommonAcousticFirService.java / MaterialReflectionCurve.java
+│  │  └─ MaterialReflectionFilter.java
+│  ├─ reflection/                 // 离散晚期总线（fallback）、散射/VBAP
+│  │  ├─ LateReflectionBus.java / LateReflectionSettings.java
+│  │  ├─ LateReflectionTarget.java / LateReflectionAudibility.java / Vbap.java
+│  │  └─ WetLayout.java / ScatterAccumulator.java / ScatterRayBudget.java
+│  ├─ rir/                        // R1–R5 RIR 求解、烘焙、卷积、分频
+│  │  ├─ SpatialRir.java / PartitionedConvolver.java / Lr4Crossover.java
+│  │  ├─ RirDirectPath.java / LegacyBakeSolver.java / LegacyTapBaker.java
+│  │  ├─ LateRirPath.java / MatrixPartitionedConvolver.java / LateRirComposer.java
+│  │  ├─ FastLateTapBaker.java / LateTailProfile.java / OutputDelay.java
+│  │  ├─ WaveRirSolver.java / RirRequest.java / RirOptions.java / HybridRirComposer.java
+│  │  ├─ FdtdWaveRirSolver.java / PrecomputedWaveRirSolver.java / RirWavReader.java
+│  │  ├─ LowRirSet.java / LowFrequencyPath.java / LowRirDebugStore.java
+│  │  ├─ ArdWaveRirSolver.java / ArdMultiBoxWaveRirSolver.java / ArdImpedanceModel.java
+│  │  ├─ ArdBoxPlan.java / ArdBoxDecomposer.java / ArdBoxModel.java / ArdBoxSceneBuilder.java
+│  │  ├─ CudaSpecularPath.java / RtSolverDump.java / LateRirDebugDump.java
+│  │  └─ LateRirSnapshotDump.java / RtSolverDump.java
+│  ├─ ir/                         // OpenAL loopback 离线 IR 测量/导出
+│  │  ├─ LoopbackIrEngine.java / IrAcousticSnapshot.java
+│  │  ├─ IrSweep.java / IrFft.java / IrWavWriter.java
+│  ├─ m0/                         // PFFDTD 离线验证导出
+│  │  ├─ M0SceneExporter.java / PffdtdModelBuilder.java
 │  └─ debug/
-│     ├─ EfxReverbSpike.java
-│     └─ InGameAudioSpike.java
+│     ├─ EfxReverbSpike.java / InGameAudioSpike.java / SourceDebugPoint.java
 │
 └─ video/
    ├─ VideoDecoder.java
@@ -173,9 +175,8 @@ acousticfir/ 算什么 FIR：扬声器 + 角度 + 空气 + 材质 + 遮挡 + 低
 
 ### 3.1 包私有类的约束
 
-以下类目前是包私有，必须和调用方留在同一个包：
+以下类目前是包私有，必须和调用方留在同一个包（`Fft` 自 R1 起为 public，可供 `rir/` 等复用）：
 
-- `Fft` ← `FirProcessor`、`MinimumPhaseFirDesigner` → 一起进 `dsp/`
 - `ReflectionSurfaceMerger` ← `RoomDetector` → 一起进 `acoustics/room/`
 - `RoomFloodFill` ← `RoomDetector` → 一起进 `acoustics/room/`
 - `MaterialReflectionCurve` ← `CommonAcousticFirDesigner` → 一起进 `acousticfir/`
@@ -184,10 +185,11 @@ acousticfir/ 算什么 FIR：扬声器 + 角度 + 空气 + 材质 + 遮挡 + 低
 
 | 线程 | 主要类 | 职责 |
 |---|---|---|
-| 客户端主线程 | `AvReceiverPlaybackManager`、`AvReceiverPlayback`、`AcousticScene`、`MirrorPlaneDiscovery`、`ImageSourceSolver`、`ImageSourcePathSolver` | 读 Minecraft 世界、检测房间、算镜像源/路径、发布不可变快照 |
+| 客户端主线程 | `AvReceiverPlaybackManager`、`AvReceiverPlayback`、`AcousticScene`、`MirrorPlaneDiscovery`、`ImageSourceSolver`、`ImageSourcePathSolver`、`AcousticVoxelGrid`、`CudaSpecularPath`、`EdgeDiffractionSolver` | 读 Minecraft 世界、检测房间、构建体素/镜像/RT early 字段、发布不可变快照和 RIR/tap 请求 |
 | `cinema-audio-decode` | `CinemaPlayer.decodeAudio`、`StreamingAudioDecoder` | FFmpeg 解码为 5.1 交错 PCM |
-| `cinema-audio` | `CinemaAudioEngine.run/pump`、`ReflectionSource`、`LateReflectionBus`、OpenAL | 取 PCM、跑 FIR/反射/晚期总线、上传 buffer |
+| `cinema-audio` | `CinemaAudioEngine.run/pump`、`ReflectionSource`、`LateReflectionBus`、`RirDirectPath`、`LateRirPath`、`LowFrequencyPath`、`Lr4Crossover`、`OutputLimiter`、OpenAL | 取 PCM、跑 FIR/反射/晚期总线/RIR 卷积/分频/限幅、上传 buffer |
 | `cinema-video` | `VideoDecoder`、`CinemaVideoTexture` | 视频解码与纹理上传，不参与音频 |
+| 后台求解线程（按需创建） | `ClientRirCommand` → `ArdMultiBoxWaveRirSolver` / `ArdWaveRirSolver`（`cinema-ard-low`）、`LoopbackIrEngine`（测量）、`LateRirPath` 烘焙 | 低频 ARD/multibox 求解、电平校准、离线 IR 测量、RIR 烘焙；结果回主线程或通过不可变发布对象交接 |
 
 关键约束：
 
@@ -215,7 +217,7 @@ cinema-audio-decode
             └─ AudioChunk → CinemaAudioEngine.submit → input (BlockingQueue)
 ```
 
-### 5.2 声学参数
+### 5.2 声学参数（离散/fallback 发布路径）
 
 ```text
 客户端主线程
@@ -237,7 +239,7 @@ cinema-audio-decode
             └─ CinemaAudioEngine.setLateReflectionTaps
 ```
 
-发布端只写 volatile 字段并把 `AtomicInteger` 版本号 +1。
+发布端只写 volatile 字段并把 `AtomicInteger` 版本号 +1。R1–R5 RIR 路径的发布与消费见 §5.4。
 
 ### 5.3 音频线程消费
 
@@ -249,12 +251,34 @@ CinemaAudioEngine.run
        ├─ take AudioChunk
        └─ queueBlock
             ├─ writeRawHistory                  // 原始 5.1 先入环
-            ├─ 直接声 FIR → 6 个 OpenAL source
+            ├─ 直接声 FIR → physical direct OpenAL source（按已连接扬声器数，1..64）
             ├─ premium 反射 → ReflectionSource → OpenAL source
             └─ late bus → LateReflectionBus → 物理+ghost 动态 wet 点（上限 24）
 ```
 
+RIR 路径的消费（`RirDirectPath` / `LateRirPath` / `LowFrequencyPath`）见 §5.4。
+
 `queueBlock` 是唯一同时接触“PCM”和“声学参数”的位置。
+
+### 5.4 R1–R5 RIR 路径
+
+```text
+客户端主线程 / 后台求解
+  ├─ R1 direct：每只物理扬声器 direct FIR + 距离/遮挡 → LegacyBakeSolver → SpatialRir
+  ├─ R2/R4/R5 late：RT trace（order ≥3，8 带 EDR）+ GPU specular（opt-in，order 1–3）
+  │     + CPU order-1 + RT early（order 1–2 NEE）/ 绕射（opt-in）→ tap 列表
+  │     → FastLateTapBaker + LateTailProfile → 2.5 s 6×N 矩阵（LateRirPath）
+  ├─ R3 low：WaveRirSolver（FDTD / ArdWaveRirSolver / ArdMultiBoxWaveRirSolver）
+  │     → LowRirSet → LowFrequencyPath（LR4 521 Hz）
+  └─ 发布：setChannelLayout / setLateReflectionTaps(+LateTailProfile) / setLowRirSet(+R3 增益与校准)
+       └─ 音频线程：RirDirectPath（UPOLS）、LateRirPath（MatrixPartitionedConvolver）、
+          LowFrequencyPath + Lr4Crossover → 与 legacy fallback 合并 → OutputLimiter → OpenAL
+```
+
+- R5 的 RT early/late 输入均从同一 `AcousticVoxelGrid` 和反射更新周期发布；GPU/CPU 镜像与 RT 的
+  分工见 [R5-ACOUSTIC-OVERHAUL.md](../acoustics/R5-ACOUSTIC-OVERHAUL.md) §5。
+- 矩阵未就绪或对应开关关闭时，设备保持旧 4096-tap FIR / `ReflectionSource` /
+  `LateReflectionBus` 路径，不作为无声矩阵。
 
 ## 6. 类职责
 
@@ -282,6 +306,15 @@ CinemaAudioEngine.run
 | `CommonAcousticFirDesigner` / `CommonAcousticFirService` | `media/audio/acousticfir` | 目标频响设计、缓存与限流 |
 | `LateReflectionBus` / `Vbap` | `media/audio/reflection` | 几何晚期反射总线与 VBAP |
 | `LateReflectionSettings` / `LateReflectionTarget` | `media/audio/reflection` | 晚期总线设置与房间常数校准 |
+| `RirDirectPath` / `LateRirPath` / `LowFrequencyPath` | `media/audio/rir` | R1 direct / R2 late matrix / R3 low 播放路径 |
+| `PartitionedConvolver` / `MatrixPartitionedConvolver` / `Lr4Crossover` | `media/audio/rir` | UPOLS 卷积与 LR4 分频 |
+| `WaveRirSolver` / `ArdWaveRirSolver` / `ArdMultiBoxWaveRirSolver` | `media/audio/rir` | 低频波动 / 单盒 ARD / GPU-ARD multibox |
+| `CudaSpecularPath` / `LateTailProfile` / `CudaSpecularSolver` | `media/audio/rir`、`dsp` | GPU 镜面路径与连续尾 |
+| `CudaFirBackend` / `CudaRayTracer` / `ArdMultiBoxCudaSolver` | `media/audio/dsp` | CUDA FIR / RT / 多盒 ARD 内核宿主 |
+| `AcousticVoxelGrid` / `EdgeDiffractionSolver` | `media/audio/acoustics/geometry` | RT 体素快照与单边缘绕射 |
+| `HighFrequencyBands` / `RtLateFieldBins` / `RtPeakSplit` | `media/audio/dsp` | R4/R5 8 带 / EDR / peak 数据 |
+| `LoopbackIrEngine` / `IrWavWriter` | `media/audio/ir` | 离线 loopback IR 测量与导出 |
+| `M0SceneExporter` / `PffdtdModelBuilder` | `media/audio/m0` | M0 离线验证导出 |
 | `VideoDecoder` / `VideoFrame` | `media/video` | 视频解码与帧 |
 | `CinemaVideoTexture` / `FrameBufferPool` | `media/video` | 纹理上传与帧缓冲复用 |
 
@@ -299,6 +332,12 @@ CinemaAudioEngine.run
    → `media/video`
 6. 同时驱动音频和视频、或管理 receiver/媒体生命周期？
    → `media` 根
+7. RIR 卷积、烘焙、AR/ARD 求解器、分频与低频路径？
+   → `media/audio/rir`
+8. CUDA Driver/PTX、光追/EDR/高频/peak 数据与声学 DSP 原语？
+   → `media/audio/dsp`
+9. OpenAL loopback 离线测量/导出？→ `media/audio/ir`；PFFDTD 离线导出？→ `media/audio/m0`
+10. 只读世界并计算声学几何/路径/传播/体素/绕射？→ `media/audio/acoustics` 下对应子包
 
 线程间交接的 DTO 应放在生产者和消费者都能接受的中性包，不要反向依赖播放引擎。
 

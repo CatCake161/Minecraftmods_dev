@@ -1,9 +1,10 @@
 # 影院音频计算与房间声学设计
 
-> **参考文档（A1–A3 历史实现/rationale），不是当前 R1–R4 状态。**
+> **参考文档（A1–A3 历史实现/rationale），不是当前 R1–R5 状态。**
 > 当前声学入口：[../../README.md](../../README.md)；
 > R0–R4 见 [../ACOUSTIC-REFACTOR-PLAN.md](../ACOUSTIC-REFACTOR-PLAN.md) 与
-> [../R4-HF-2026-12-03.md](../R4-HF-2026-12-03.md)。
+> [../R4-HF-2026-12-03.md](../stages/R4-HF-2026-12-03.md)；R5 见
+> [../R5-ACOUSTIC-OVERHAUL.md](../R5-ACOUSTIC-OVERHAUL.md)。
 >
 > **分支策略（2026-11-04）**：声学模拟的全部原型与实验代码在 `acoustic-simulation` 分支开发；
 > `main` 只保留已稳定、已验收的接口与文档。未经游戏内听感验收的 EFX/早期反射/Spinorama
@@ -33,7 +34,7 @@
 > **2026-11-09 LFE 修正 / 2026-11-21 wet 点布局**：LFE 已接入全部几何路径（一阶/二阶/三阶/四阶）与 premium/lazy 分类；LFE 作为 late bus 的输入源声道参与，并且现在有一个**专用 LFE wet 点**：只接收 `scatter:3` 聚合，不参与方向性 VBAP，上传前做约 120 Hz 二阶低通。最终架构为 Premium 独立 `ReflectionSource` + Lazy `LateReflectionBus`（VBAP + 物理/ghost 动态点 + 专用 LFE send），详见 7.5。
 > **2026-11-09 房间感知几何延迟（方案 A）**：固定 160 ms 上限会在大型房间截断有效的 order-3/4 路径。现改为按房间对角线逐阶计算上限：`min((order + 1) · roomDiagonal / 343, historySafe)`（**2026-11-14 起删除 1.30 s 硬上限**）；48 m 立方房间 order-2/3/4 上限约为 727/970/1212 ms。raw history 与 late bus history 均为 **262144 frame**，`historySafe ≈ 5.419 s`；一阶、order-2、fast order-3、deep order-4 和 `/cinema_acoustics paths` 全部使用同一预算，超限路径丢弃并记录 `delayRejected`。premium per-tap 的 order-2/3 仍限制在 150 ms 内使用完整 FIR，更长路径进入 late bus（无 per-tap FIR，只有 delay/gain/damping/VBAP）。
 **2026-11-09 低音炮声学**：反射 FIR 改为 **4096 taps**；内置/未测量低音炮按 sealed（二阶 Butterworth、内置 30 Hz）/ported（四阶 Butterworth、内置 20 Hz）生成解析响应，measured profile 跳过解析模型；手动 Low/High（10–1000 Hz）用二阶 Butterworth 高通/低通实际带限，低音炮 FIR/源增益参考 `sqrt(low*high)`。lazy late bus 没有 per-tap FIR，LFE 的 late-bus 内容不受低音炮带限约束（已知限制）。
-> 相关文档：[项目规划](../../PLANNING.md)、[待办](../../TODO.md)、[AV Receiver](../AV-RECEIVER.md)、[指令](../../COMMANDS.md)。
+> 相关文档：[项目规划](../../PLANNING.md)、[待办](../../TODO.md)、[AV Receiver](../../design/AV-RECEIVER.md)、[指令](../../COMMANDS.md)。
 
 ## 1. 目标与边界
 
@@ -206,7 +207,7 @@
 
 ### 4.4 未来可变声道布局
 
-当前声学层仍假设 5.1。未来 mono/stereo/2.1/3.1/5.1/7.1/5.1.2/5.1.4/7.1.2/7.1.4 需要把早期反射、遮挡和指向性计算从固定 6 声道泛化到布局声道；天空/吸顶音响是吸顶式、向下发声的扬声器，声学层按天花板安装位置/朝向处理。路由/布局规划见 [CHANNEL-LAYOUTS.md](../CHANNEL-LAYOUTS.md)；声学原型仍在 `acoustic-simulation` 分支开发。
+当前声学层仍假设 5.1。未来 mono/stereo/2.1/3.1/5.1/7.1/5.1.2/5.1.4/7.1.2/7.1.4 需要把早期反射、遮挡和指向性计算从固定 6 声道泛化到布局声道；天空/吸顶音响是吸顶式、向下发声的扬声器，声学层按天花板安装位置/朝向处理。路由/布局规划见 [CHANNEL-LAYOUTS.md](../../design/CHANNEL-LAYOUTS.md)；声学原型仍在 `acoustic-simulation` 分支开发。
 
 > **Source 预算（2026-11-12，2026-11-21 wet 点更新）**：每引擎最多 **128** 个 OpenAL source。**每个声道可以接多只扬声器**，因此 direct source 按“已连接的真实扬声器”计数，而不是按声道数计数：先为每只真实扬声器保留 direct source，再保留最多 24 个 wet 点（物理扬声器 + 反射 ghost），剩余预算给反射池，并按“一阶/premium → 物理 wet → ghost”优先级动态管理。当前 5.1 每声道一只时为 6 direct + 98 reflection + 24 wet = 128（`lateReverb=false` 时为 6 direct + 116 reflection，6 个 source 空闲）；12 只扬声器时为 12 direct + 92 reflection + 24 wet。不要直接按旧 56 反射池或固定 6 direct 扩展。限幅器的峰值统计按实际 source 池遍历，并按 `directSourceChannels[]` 把同一输出声道的多只 direct source 峰值相加，不依赖固定 56/6。
 >

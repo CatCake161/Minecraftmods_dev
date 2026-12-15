@@ -35,9 +35,9 @@ max |GPU-CPU|: 0.000000
 PowerShell 示例：
 
 ```powershell
-$jdk='C:\Users\Whuch\.jdks\openjdk-26.0.2.1'
-$jna='C:\Users\Whuch\.gradle\caches\modules-2\files-2.1\net.java.dev.jna\jna\5.14.0\67bf3eaea4f0718cb376a181a629e5f88fa1c9dd\jna-5.14.0.jar'
-$lib='C:\Users\Whuch\AppData\Local\Programs\Ultimate Vocal Remover\torch\lib'
+$jdk='<path-to-jdk>'
+$jna='<path-to-jna-5.14.0.jar>'
+$lib='<path-to-nvrtc-directory>'
 
 $env:PATH="$lib;$env:PATH"
 
@@ -54,19 +54,23 @@ $env:PATH="$lib;$env:PATH"
 
 ## 与模组集成
 
-模组已接入直达 FIR 的 MVP：
+模组已接入直达 + 反射 FIR（可选，默认 CPU）：
 
-- `DirectFirBackend` / `CpuDirectFirBackend` / `CudaDirectFirBackend`
+- `FirBackend` / `CpuFirBackend` / `CudaFirBackend`（另见 `CudaContext` / `FirProcessor`）。
 - 默认 CPU；启用 CUDA：
 
   ```text
   -Dcinema.audio.cuda=true
   ```
 
-- 内嵌 PTX：`src/main/resources/assets/cinema/audio/fir_conv.ptx`（`sm_75`，约 3.3 KB）
-- 测试：`CudaDirectFirBackendTest`（无 NVIDIA 驱动时自动跳过）
+- 内嵌 PTX：`src/main/resources/assets/cinema/audio/fir_conv.ptx`（`sm_75`，约 5.8 KB）
+- 测试：`CudaFirBackendTest`（无 NVIDIA 驱动时自动跳过）
+- 本目录还包含 R4/R5 内核源码与 PTX 生成源：`rt_trace.cu`、`rt_specular.cu`、
+  `ard_step.cu`、`ard_chunk.cu`、`ard_multibox.cu`（PTX 位于
+  `src/main/resources/assets/cinema/audio/`；当前 kernel 参数与行为见
+  [R5-ACOUSTIC-OVERHAUL.md](../../acoustics/R5-ACOUSTIC-OVERHAUL.md)）。
 
-完整设计见 [CUDA-AUDIO-BACKEND.md](../../design/CUDA-AUDIO-BACKEND.md)。核心结论：
+完整设计/状态见 [CUDA-AUDIO-BACKEND.md](../../design/CUDA-AUDIO-BACKEND.md)。核心结论：
 
 - 不要把每路 `FirProcessor.process` 直接换成一次 CUDA 调用；
 - 每 block 批量提交 72–78 路，一次 kernel launch；

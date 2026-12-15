@@ -6,7 +6,7 @@
 .DESCRIPTION
   Must run in an elevated PowerShell. Installs WSL2 and Ubuntu 24.04, then
   asks for a reboot. After the reboot, run tools/m0/setup_pffdtd.sh inside
-  Ubuntu (see docs/design/M0-PFFDTD-VALIDATION.md).
+  Ubuntu (see docs/acoustics/stages/M0-PFFDTD-VALIDATION.md).
 
 .NOTES
   The RTX 5070 Laptop is sm_120; PFFDTD's stock Makefile targets sm_35 and

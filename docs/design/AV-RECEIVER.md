@@ -366,7 +366,7 @@ duration, volume, muted, missing, CinemaPlayer player
 - 每声道电平已实现；距离/延迟、LFE 分频、聆听模式（5.1 直通/立体声下混/上混）后续。
 - 房间声学/混响不进入接收器 GUI；`lateReverb` 等继续在 Mod Menu（A4 已取消）。
 - 无物理扬声器时明确显示“无物理扬声器”，不再创建虚拟 5.1。
-- 房间声学/早期反射/晚期混响的计算、限制与分阶段见 [AUDIO-ACOUSTICS.md](reference/AUDIO-ACOUSTICS.md)；扬声器指向性计划使用 Spinorama 实测 H/V SPL。Speakers/Sound 页只放设备、电平、校准和诊断，不在这里做 DSP 细节，也不放声学开关。
+- 房间声学/早期反射/晚期混响的计算、限制与分阶段见 [AUDIO-ACOUSTICS.md](../acoustics/reference/AUDIO-ACOUSTICS.md)；扬声器指向性计划使用 Spinorama 实测 H/V SPL。Speakers/Sound 页只放设备、电平、校准和诊断，不在这里做 DSP 细节，也不放声学开关。
 
 ### 10.5 信号/诊断页
 

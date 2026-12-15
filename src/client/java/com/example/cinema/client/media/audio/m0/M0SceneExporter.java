@@ -491,7 +491,7 @@ public final class M0SceneExporter {
 			"",
 			"This folder is a read-only capture of one Minecraft room for the",
 			"offline PFFDTD validation described in",
-			"docs/design/M0-PFFDTD-VALIDATION.md.",
+			"docs/acoustics/stages/M0-PFFDTD-VALIDATION.md.",
 			"",
 			"  voxels.bin          raw voxel grid (CM0V v1)",
 			"  scene.json          listener, speakers, room, 3-band materials",

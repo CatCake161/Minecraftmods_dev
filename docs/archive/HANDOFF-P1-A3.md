@@ -1,10 +1,10 @@
 # Cinema 交接清单
 
 > **已归档（P1–A3 历史）。当前入口见 [../README.md](../README.md)；当前待办见
-> [../TODO.md](../TODO.md)；声学重构见 [../design/ACOUSTIC-REFACTOR-PLAN.md](../design/ACOUSTIC-REFACTOR-PLAN.md)。**
+> [../TODO.md](../TODO.md)；声学重构见 [../acoustics/ACOUSTIC-REFACTOR-PLAN.md](../acoustics/ACOUSTIC-REFACTOR-PLAN.md)。**
 > 本文件保留 P1–A3 的实现细节，不再维护“当前状态”。
 >
-> 新会话请按顺序读：本文档仅作历史参考；当前请读 `docs/README.md` → `TODO.md` → `design/ACOUSTIC-REFACTOR-PLAN.md`。
+> 新会话请按顺序读：本文档仅作历史参考；当前请读 `docs/README.md` → `TODO.md` → `acoustics/ACOUSTIC-REFACTOR-PLAN.md`。
 > 当前分支 `acoustic-simulation`（声学实验分支）；`main` 保持稳定基线。开始工作前用 `git log -1` / `git status` 确认最新提交与工作区状态。
 
 ## 1. 当前状态
@@ -92,7 +92,7 @@
 
 - **原地 seek 仍未启用**：当前 seek 复用音视频资源但会重新打开 FFmpeg 解码器，4K AV1/HEVC 仍可能需要数秒才出首帧；原地 seek 状态机未重新设计前不要直接恢复。
 - **BSL 下 ambient wash 某些值画面异常**：待确认是白色 overlay 的 bloom/exposure 还是 alpha 曲线；无音轨墙钟长播也未测试。两项按用户决定暂不处理，不阻塞当前验收。
-- **音频声学：A2 直达声、A2b 几何/反射播放、A2c-R 统一直达/反射 FIR、A3 几何晚期总线已验收**：见 `docs/design/AUDIO-ACOUSTICS.md`。直达声距离由 Java `1/max(r,1)` 计算（OpenAL `AL_NONE`），ISO 9613-1 空气吸收、on-axis/指向性和遮挡低通合并为**单个 4096-tap 直达 FIR**，遮挡宽带衰减 30 ms 平滑；空气开关/温度/湿度在 Mod Menu。A2 已通过游戏内听感验收（距离/空气/遮挡/配置 UI、快速转头/移动无爆音或削波），遮挡扫描已修正为世界坐标碰撞盒并通过石墙/木板/玻璃/屏幕复测。A2b 几何/可见性已实现：`MirrorPlane`/`MirrorPlaneDiscovery`/`ImageSourceSolver`/`ReflectionProbe`，扬声器 26 方向射线（6 轴 + 12 棱对角 + 8 角对角）+ 房间 `samples>0` 种子 + 近共面容差合并（0.10 m），R 处真实墙面验证与 `S→R`/`R→L` 两段可见性，纯几何 JUnit 11 项 + 方向/合并 6 项通过，`/cinema_acoustics` 输出 planes/taps。A2b 播放已实现：`CinemaAudioEngine` 固定 32 个反射 OpenAL source（活动 tap 上限 24）、8192-frame 原始声道历史环、分数延迟 + 150 ms 平滑、30 ms 淡入/淡出、每 tap 4096-tap 反射 FIR、30 ms 增益/声像平滑；`AvReceiverPlayback` 以接收器实际物理扬声器在 ~5 Hz 规划 taps，反射 source 位置为镜像源，距离由 Java 按 `1/max(L,1)` 计算。A2c-R 已实现 `CommonAcousticFirProfile/Designer`，反射 FIR 含材质/遮挡/空气且保持全频带，`overallGain` 与直达声同为参考频率（普通 1 kHz，低音炮带内参考）；游戏内 A/B 已通过。A0 `/cinema_efx_spike` 已通过游戏内验证：EFX/sharedCaps/真实设备 context=OK，max sends=2，5.1 wet 5 声道，HRTF enabled，reset=OK，CPU≈0.8%；真实设备听感/物理切换/硬件延迟留 A3/A6；材质/遮挡调参、型号映射仍需校准。
+- **音频声学：A2 直达声、A2b 几何/反射播放、A2c-R 统一直达/反射 FIR、A3 几何晚期总线已验收**：见 `docs/acoustics/reference/AUDIO-ACOUSTICS.md`。直达声距离由 Java `1/max(r,1)` 计算（OpenAL `AL_NONE`），ISO 9613-1 空气吸收、on-axis/指向性和遮挡低通合并为**单个 4096-tap 直达 FIR**，遮挡宽带衰减 30 ms 平滑；空气开关/温度/湿度在 Mod Menu。A2 已通过游戏内听感验收（距离/空气/遮挡/配置 UI、快速转头/移动无爆音或削波），遮挡扫描已修正为世界坐标碰撞盒并通过石墙/木板/玻璃/屏幕复测。A2b 几何/可见性已实现：`MirrorPlane`/`MirrorPlaneDiscovery`/`ImageSourceSolver`/`ReflectionProbe`，扬声器 26 方向射线（6 轴 + 12 棱对角 + 8 角对角）+ 房间 `samples>0` 种子 + 近共面容差合并（0.10 m），R 处真实墙面验证与 `S→R`/`R→L` 两段可见性，纯几何 JUnit 11 项 + 方向/合并 6 项通过，`/cinema_acoustics` 输出 planes/taps。A2b 播放已实现：`CinemaAudioEngine` 固定 32 个反射 OpenAL source（活动 tap 上限 24）、8192-frame 原始声道历史环、分数延迟 + 150 ms 平滑、30 ms 淡入/淡出、每 tap 4096-tap 反射 FIR、30 ms 增益/声像平滑；`AvReceiverPlayback` 以接收器实际物理扬声器在 ~5 Hz 规划 taps，反射 source 位置为镜像源，距离由 Java 按 `1/max(L,1)` 计算。A2c-R 已实现 `CommonAcousticFirProfile/Designer`，反射 FIR 含材质/遮挡/空气且保持全频带，`overallGain` 与直达声同为参考频率（普通 1 kHz，低音炮带内参考）；游戏内 A/B 已通过。A0 `/cinema_efx_spike` 已通过游戏内验证：EFX/sharedCaps/真实设备 context=OK，max sends=2，5.1 wet 5 声道，HRTF enabled，reset=OK，CPU≈0.8%；真实设备听感/物理切换/硬件延迟留 A3/A6；材质/遮挡调参、型号映射仍需校准。
 - **A2c-R 性能修复（2026-11-08）**：日志中发现 3 分钟内 1953 次直达 FIR 设计、平均 34 ms（峰值 15–22 次/秒），设计 worker 饱和。已优化 `overallDb`/材质曲线复用、512 点目标曲线预计算、8192 点 FFT 误差评估（实测约 1–2 ms），并加 **12 次 burst + 20 次/秒**直达设计 token bucket、24 + 30 次/秒反射预算、2048 条缓存按批淘汰。移动时可接近 20 Hz 刷新，位置/增益/遮挡宽带仍 20 Hz。
 - **A2b tap 稳定性（2026-11-08）**：`AcousticRoom.reflectionKey()` 用边界/材质/fill 补丁指纹替代每 5 Hz 变化的 snapshot version 做 `MirrorPlaneDiscovery` 缓存键；bounded 反射点 margin 改为 0.10 m；`ImageSourceSolver.strongest` 对已有 `(channel, planeKey)` 增加约 1 dB 迟滞，避免移动时 tap 在 cap 边界反复进出。
 - **A3 FDN 已删除（2026-11-12）**：2026-11-08 的 64-line FDN 听感验收不通过（高频“沙沙”、低频不足、整体音色不平衡），且几何 `LateReflectionBus` 已接管晚期场，因此已彻底删除 `LateReverb` / `LateReverbSettings` / `LateReverbTarget`、FDN DSP（输入扩散、调制、RT60 low/mid/high、DC 高通、pre-delay、Hadamard 去相关、mid-band 归一化）及相关测试。`DEFAULT_LATE_REVERB=false`，配置版本 2 仍会把旧配置迁移为 false；启动时不分配 wet source，运行时关闭会释放。晚期场只保留几何 order-2/3/4 bus、VBAP、LFE 参与和 `LateReflectionTarget` 的房间常数校准；所有电平由物理模拟/房间校准决定，不再有 early gain 或 late trim 用户偏移。低频模态仍留给 A5。

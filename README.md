@@ -6,7 +6,7 @@
 
 当前状态：核心 P1 链路已可玩并通过游戏内验收：投影仪光学与 GUI、屏幕渲染/尺寸配置（含 64×64）、AV Receiver M1–M4、四种扬声器、物理 5.1 路由、线材配对、设备命名、可乘坐座位、Mod Menu 设置、遥控器扫描/远程访问与设备配对菜单。房间声学 A1–A3 已通过游戏内验收；FDN 晚期混响为历史不通过并已删除。
 
-声学重构 R0/M0/R1/R2/R3/R4a–R4d0 已完成，全部 opt-in，生产默认未切换；下一步是 R4d1（FOA/GPU Peak）、R4e（BTMS/UTD）、R4f（扬声器高频指向性）。详细状态、命令和设计文档从 [docs/README.md](docs/README.md) 进入。剩余产品重点：多屏/LAN、媒体轨/字幕、可变声道布局与低频管理。听者始终使用玩家实际位置/朝向，不使用皇帝位或声场校正。
+声学重构 R0/M0/R1/R2/R3/R4a–R4d0b 已完成，当前 `r5-acoustic-overhaul` 分支进行 R5（GPU-ARD multibox、RT 修正、8 带统一 2.5 s 高频 RIR、RT early field、top-2 speaker late、绕射近似、扬声器指向性）。R1/R2/R3 与 `lateReverb`/`scattering`/`rayTracing` 默认开启，可用 `-Dcinema.audio.*=false` 回退；CUDA FIR、CUDA specular 与单边缘绕射默认关闭（opt-in）。详细状态、命令和设计文档从 [docs/README.md](docs/README.md) 进入。剩余产品重点：多屏/LAN、媒体轨/字幕、可变声道布局与低频管理。听者始终使用玩家实际位置/朝向，不使用皇帝位或声场校正。
 
 ## 环境要求
 
@@ -69,9 +69,10 @@ $env:JAVA_HOME='<JDK-25+>'
 - [文档入口](docs/README.md)
 - [游戏内指令说明](docs/COMMANDS.md)
 - [当前待办](docs/TODO.md)
-- [项目规划与架构](docs/PLANNING.md)
-- [声学重构总计划](docs/design/ACOUSTIC-REFACTOR-PLAN.md)
-- [R4 高频/EDR](docs/design/R4-HF-2026-12-03.md)
+- [项目规划](docs/PLANNING.md)
+- [声学文档索引](docs/acoustics/README.md)
+- [R5 声学重构（当前）](docs/acoustics/R5-ACOUSTIC-OVERHAUL.md)
+- [产品与架构设计索引](docs/design/README.md)
 - [客户端架构与目录边界](docs/design/ARCHITECTURE.md)
 - [第三方组件与许可](docs/THIRD-PARTY.md)
 
@@ -80,8 +81,9 @@ $env:JAVA_HOME='<JDK-25+>'
 ```text
 src/                 Fabric 模组源码
 docs/                文档入口、规划、待办、指令、许可
-docs/design/         当前设计文档
-docs/design/reference/ 历史实现/设计 rationale
+docs/acoustics/      声学设计、阶段记录（stages/）与历史参考（reference/）
+docs/design/         产品与架构设计
+docs/examples/       示例与工具文档
 docs/archive/        已归档文档（P0/A3/旧交接）
 docs/assets/         文档截图
 spike/               独立的 P0 JavaCV 基准工程（历史验证用）

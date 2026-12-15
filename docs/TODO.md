@@ -2,59 +2,71 @@
 
 > 只列**当前未完成**事项。已完成/历史细节见
 > [archive/TODO-2026-12-full.md](archive/TODO-2026-12-full.md)。
-> 文档入口见 [README.md](README.md)；声学总计划见
-> [design/ACOUSTIC-REFACTOR-PLAN.md](design/ACOUSTIC-REFACTOR-PLAN.md)。
+> 文档入口见 [README.md](README.md)；当前声学阶段见
+> [acoustics/R5-ACOUSTIC-OVERHAUL.md](acoustics/R5-ACOUSTIC-OVERHAUL.md)。
+>
+> 最后审查/更新：2026-12-15（分支 `r5-acoustic-overhaul`）。
 
-## 1. 声学 R4（当前重点）
+## 1. 声学 R5（当前重点）
 
 ### 1.1 代码下一步
 
+- [ ] **R5 收尾：late matrix 默认 trim**：`lateMatrixGainDb` 已与旧 `wetGainDb` 分离并证明
+  gain staging（`LateMatrixAbsoluteGainTest`），需在 ARD A/B 后决定默认值（当前 0 dB）。
+- [ ] **specular A/B 与墙面验证**：`cinema.audio.cudaSpecular` 的开关传播、墙面材质验证
+  （R5 §5 剩余项）。
+- [ ] **RT 大网格回退**：当前房间盒过大时跳过/禁用 RT，而不是围绕听者裁剪并保留最近墙面。
+- [ ] **RT 缓存失效测试**：声源/扬声器/材质变化时的显式 grid 失效测试；补充 L 形、
+  多级天花板、门洞、贴墙听者、声源在盒边界等合成用例。
+- [ ] **multibox 验证补全**：4 kHz 求解 + 线性重采样到 48 kHz 的游戏内 A/B；
+  y-z 界面真实房间用例；plan dump（当前尚无）。2-box/3-box 已在 `spike` 游戏内跑通
+  （`ARD multi-box ... (3 boxes)`）。
 - [ ] **R4d1**：EDR 增加 FOA `W/X/Y/Z`；独立 GPU Peak Buffer；与 R4a host
   `RtPeakSplit` 合并，避免重复计数。
-- [ ] **R4e**：BTMS/UTD 棱边绕射；体素棱边提取/合并/可见性剪枝；输出进
-  `RirComposer`。
-- [ ] **R4f**：NEE 用真实“扬声器 → 命中点”出射向量；查
-  `SpeakerDataProfile` 高频指向性。
-- [x] **统一高频 RIR**：已取消 early/late 路径拆分。order 1–2
-  specular、order 1–2 diffuse、order ≥3 late 现在合并进同一条 6×N RIR；
-  `LateRirComposer` 的 onset/fade 不再参与烘焙，矩阵长度改为 1.5 s；
-  R1 只保留 direct，reflection source 仅作为矩阵未就绪时的 fallback。
-- [x] **统一 RIR 后续（CUDA specular）**：`CudaSpecularSolver` 已扩到
-  order 1–3（`MIN_ORDER=1`），序列上限提高到 1,048,576（最大 2,097,152），
-  已接入 `CudaSpecularPath`：room surfaces → GPU 镜面 tap → 统一 RIR。
-  order 2–4 specular 不再走 CPU（CUDA 不可用时才 fallback）。
+- [ ] **完整 BTMS/UTD 棱边绕射**：当前 R5 只有 opt-in 的单边缘 Maekawa 近似
+  （`EdgeDiffractionSolver`，`diff:` early tap）；完整版需体素棱边提取/合并/可见性剪枝、
+  复传递函数、扬声器指向性。见 [acoustics/stages/R4-HF-2026-12-03.md](acoustics/stages/R4-HF-2026-12-03.md)。
 - [ ] **early tap FIR**：当前统一 RIR 的 early tap 用 material EQ + damping，
-  评估是否需要完整 speaker FIR/指向性。
-- [ ] **R3c（可选）**：准实时低 RIR 重算；当前只支持预计算 bundle 加载。
-- [ ] 详见 [design/R4-HF-2026-12-03.md](design/R4-HF-2026-12-03.md)。
+  评估是否需要完整 speaker FIR/指向性（R5 已把扬声器指向性接入 RT/GPU specular 路径）。
+- [ ] **R3c（可选）**：准实时低 RIR 重算；当前只支持预计算 bundle 加载，游戏内用
+  `/cinema_rir low ard` 求解。
+- [ ] 详见 [acoustics/R5-ACOUSTIC-OVERHAUL.md](acoustics/R5-ACOUSTIC-OVERHAUL.md) 与
+  [acoustics/stages/R4-HF-2026-12-03.md](acoustics/stages/R4-HF-2026-12-03.md)。
 
-### 1.2 需要用户游戏内 A/B
+已落地（2026-12-12）：R5 multibox GPU-ARD 低频 RIR（2/3 box 游戏内验证）；
+RT 房间检测封口、last-hit 方向、`RT_MIN_ORDER=3` late、2.5 s 矩阵、50 ms onset/fade、
+low path 距离增益取消；RT order 1–2 per-speaker NEE early field；CUDA specular
+order 1–3（opt-in）含 speaker identity/delay/directivity；8 带（250/500 + 6 高频）、
+tail 低通、EDR NaN 清理与 8 带 T30 标签修正；late bin 每 bin 两个 speaker 槽；
+单边缘 Maekawa 绕射与运行时 `/cinema_rir diffraction`；矩阵独立 0 dB trim。
 
-- [ ] **R4d0b RT 早期 diffuse A/B**：确认 `earlyDiffuse=N` 有值、20–50 ms
-  空洞被填、EDT 拉长；若过亮/过暗，调 `RT_EARLY_GAIN`、`RT_EARLY_MAX_SOURCES`
-  或 60 ms 分界。默认 R1/R2/R3/lateReverb/R3 auto-load 已开启。
-- [ ] **R4d0 逐带 EDR 尾回归**：重新 `/cinema_ir export`（`paths ... late=R2`），
-  确认 `tail=edr t30 1k/4k/8k/16k=…` 的每带 T30 不再相同，且 1k–8k 的
-  EDT/T30 比例合理。导出前先等房间/扬声器状态稳定，确认 direct 峰值不在
-  t=0（`latency` 不为 0），否则会采到 delay 全零的瞬态。
-- [ ] **EDT 根因（新）**：当前 EDT `0.04–0.08 s` 由 direct 与早期反射
-  电平决定，不是 R2 连续尾；需要单独评估 R1 early reflection 增益/密度
-  和 20.8 ms flutter，再决定是否改默认声学行为。
-- [ ] R4c3/R4d0 听感：`/cinema_rir late on` 下，晚场高频是否过亮/过暗；
-  18 kHz 安全低通、measured bands、shelf Q 是否合适。
-- [ ] `/cinema_ir export` 检查：确认输出的是**听者位置 mono IR**，
-  且 R1/R2/R3/R4 路径切换后 IR 的尾长/高频/低频有对应差异。
-- [ ] 统一 `late=discrete` fallback 的高频处理：目前离散 bus 不用 R4
-  6 带/composer，R2 off 时高频 T30 仍会掉到 ~0.07 s，不能作为 R2 的
-  等价 A/B。
+### 1.2 需要用户游戏内 A/B / 验证
+
+- [ ] **R5 late matrix trim A/B**：听感确认 `lateMatrixGainDb` 默认值（ARD 参考）。
+- [ ] **R5 RT early field A/B**：`rtearly:` / `earlyDiffuse` 与 CPU early diffuse 对比，
+  确认 20–50 ms 密度、EDT/早期能量；若过亮/过暗再调 `RT_EARLY_GAIN` 或分界。
+- [ ] **R5 绕射 A/B**：`/cinema_rir diffraction` 与 `diffraction gain <dB>`；
+  确认 active taps、墙角/门洞听感、与 specular/RT early 不重复计数。
+- [ ] **R5 per-speaker late 与指向性**：top-2 speaker slot 的方向/延迟/电平；
+  离轴高频听感；GPU specular（opt-in）与 CPU order-1 的 parity。
+- [ ] **R5 multibox 低频**：2/3 box 游戏内低频听感；4 kHz 重采样 vs 单盒；
+  大房间/高 RT60 房间的稳定性与 CPU/GPU 耗时。
+- [ ] **8 带 / 连续尾回归**：重新 `/cinema_ir export`（`paths ... late=R2`），确认
+  `tail=edr t30 250/500/1k/2k/4k/8k/16k/20k=…` 各带衰减合理、无 NaN；
+  导出前等房间/扬声器稳定，确认 direct 峰值不在 t=0（`latency` 不为 0）。
+- [ ] **EDT 根因**：当前 EDT `0.04–0.08 s` 由 direct 与早期反射电平决定，
+  需结合 RT early field / 绕射 / R1 早期增益再评估。
+- [ ] `/cinema_ir export` 检查：输出为**听者位置 mono IR**，R1/R2/R3/R4/R5 路径切换后
+  尾长/高频/低频有对应差异。
+- [ ] 统一 `late=discrete` fallback 的高频处理：离散 bus 不用 8 带/EDR/composer，
+  R2 off 时高频 T30 仍会掉到 ~0.07 s，不能作为 R2 的等价 A/B。
 - [ ] 大房间 / 高 RT60 听感（2026-11-21 用户登记）：记录尺寸、RT60/R/`rc`、
-  `lateMaxDelay`、tap 数、CPU；分别 A/B `lateReverb`、
-  `scattering`、`lateMaterialEq`、direct/reflection/wet 比例。
-  **拿到数据前不改声学默认值。**
+  `lateMaxDelay`、tap 数、CPU；分别 A/B `lateReverb`、`scattering`、
+  `lateMaterialEq`、direct/reflection/wet 比例。**拿到数据前不改声学默认值。**
 - [ ] 限幅器 `Output` 页 bypass + 3 ms attack：无爆音、释放平滑、状态行/
   Signal 页正确、16-bit 回退与多接收器回归。
 - [ ] A3-R4 48 m 大房间 order-3/4 延迟预算听感。
-- [ ] A3 late bus 相对门限 / RT60 延迟上限 / 直达传播延迟听感。
+- [ ] A3 late bus 相对门限 / 延迟上限 / 直达传播延迟听感。
 - [ ] 移动 pop 修复 A/B（阈值单位、tap 淡入淡出、200 ms reset 间隔）。
 - [ ] 声学单位审计回归：`scale` 0.25 / 2.00 下的 OpenAL 米制位置、
   反射延迟与距离衰减。
@@ -71,15 +83,15 @@
 
 ### 1.3 离线验证（用户计划）
 
-- [ ] **离线 FDTD 波动方程验证到 10 kHz**（2026-12-05 用户登记）。
-  详见 [design/FDTD-VALIDATION-2026-12-05.md](design/FDTD-VALIDATION-2026-12-05.md)。
-  - 目的：用全波解验证当前 R1/R2/R3/R4 的 RIR、EDT/T20/T30、
+- [ ] **离线 FDTD 波动方程验证到 10 kHz**（2026-12-05 用户登记，未开始）。
+  详见 [acoustics/stages/FDTD-VALIDATION-2026-12-05.md](acoustics/stages/FDTD-VALIDATION-2026-12-05.md)。
+  - 目的：用全波解验证当前 R1/R2/R3/R4/R5 的统一 RIR、8 带 EDT/T20/T30、
     5–50 ms 早期能量、梳状/模态和 521 Hz crossover；
-  - 对比：逐带衰减、早期 diffuse 电平、specular/diffuse 比例、
-    0.75 s 矩阵截断、R3 low 与高频 RIR 的衔接；
+  - 对比：逐带衰减、RT early field / early diffuse 电平、specular/diffuse/绕射比例、
+    2.5 s 矩阵截断与尾部、R3 low 与高频 RIR 的衔接；
   - 记录：场景尺寸、网格间距、边界条件、源/接收点、运行时间；
   - 注意：10 kHz 全尺寸房间网格很大，需确认是否局部场景、2D 或 GPU；
-  - 用途：校准 `RT_EARLY_GAIN`、specular/diffuse 分流和统一 RIR 长度。
+  - 用途：校准 `RT_EARLY_GAIN`、specular/diffuse 分流、矩阵长度与绕射权重。
 
 ## 2. 产品功能
 
@@ -108,7 +120,7 @@
 
 ### 2.3 扬声器 / 音频
 
-- [ ] EFX 房间混响参数化（仅晚期尾音；当前几何 late bus 不依赖 EFX）。
+- [ ] EFX 房间混响参数化（仅晚期尾音；当前几何/RIR late 路径不依赖 EFX）。
 - [ ] LFE / 低频管理（分频、低音炮管理，A5）。
 - [ ] 每扬声器距离/延迟校准。
 - [ ] 世界坐标音频源迁移（需要时再做；当前保留相对源）。
@@ -134,7 +146,9 @@
 - [ ] Windows 之外的 FFmpeg 路径/二进制支持。
 - [ ] CI 构建。
 - [ ] 单元测试：屏幕几何、投影 UV、梯形、5.1 矩阵。
-- [ ] 单元测试：镜像源几何（延迟/增益）、RT60、指向性、VBAP/late bus 稳定性。
+- [ ] 单元测试：镜像源/光追/指向性的补充回归用例（已有 `MirrorPlaneDiscoveryTest`、
+  `ImageSourceSolverTest`、`ImageSourcePathSolverTest`、`AcousticRoomTest`、
+  `SpeakerDirectivityServiceTest`、`VbapTest` 等）。
 
 ## 4. 暂不处理（用户决定，不阻塞）
 
@@ -144,9 +158,11 @@
 
 ## 5. 已完成摘要
 
-- R0/M0/R1/R2/R3/R4a–R4d0 完成；详见
-  [design/ACOUSTIC-REFACTOR-PLAN.md](design/ACOUSTIC-REFACTOR-PLAN.md) 与
-  [design/R4-HF-2026-12-03.md](design/R4-HF-2026-12-03.md)。
-- 327 tests / checkstyle 通过；`/cinema_ir export` 输出听者位置 mono IR（24-bit）。
+- R0/M0/R1/R2/R3/R4a–R4d0b 完成；R5 已落地 multibox ARD、RT early field、
+  8 带、top-2 speaker late、绕射近似、RT/GPU 指向性、2.5 s 矩阵；详见
+  [acoustics/R5-ACOUSTIC-OVERHAUL.md](acoustics/R5-ACOUSTIC-OVERHAUL.md)。
+- 最近验证：73 suites / 370 tests，0 failures，1 skipped（2026-12-12）；
+  `checkstyleClient` 报告生成于 2026-12-12。
+  `/cinema_ir export` 输出听者位置 mono IR（24-bit）。
 - 历史完成项和详细验收记录见
   [archive/TODO-2026-12-full.md](archive/TODO-2026-12-full.md)。

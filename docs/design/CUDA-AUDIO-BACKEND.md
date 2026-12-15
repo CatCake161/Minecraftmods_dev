@@ -1,6 +1,6 @@
 # CUDA 音频卷积后端草案
 
-> 状态：设计草案，未接入模组。  
+> 状态：**已接入（可选，默认 CPU）**；§1–§9 保留设计草案/原型背景，§10 为接入现状。
 > 目标：把现有 `FirProcessor` 的 72–78 路 4096-tap FIR 从 Java 音频线程搬到 NVIDIA GPU，
 > 保持现有调用语义，并保留 CPU 回退。  
 > 实测原型：`docs/examples/cuda_audio/CudaFirDemo.java`  
@@ -286,13 +286,15 @@ FirBackend chooseBackend() {
 - 回退：强制 `nvcuda` 不可用，确认 CPU 路径输出一致。
 - 双接收器：两个 backend/context，device 内存和 source 预算正常。
 
-## 10. MVP 接入状态（2026-11-23）
+## 10. 接入状态（2026-11-23 初版；2026-12-15 更新）
 
-已接入直达 FIR 的最小可用版本：
+已接入直达 + 反射 FIR：
 
-- 新增 `DirectFirBackend` / `CpuDirectFirBackend` / `CudaDirectFirBackend`。
-- `CinemaAudioEngine` 的 6 路直达 FIR 已改成“提交 → `endBlock()` → 读取输出”的批量流程；
-  反射 FIR、late bus 不变。
+- 实现为 `FirBackend` / `CpuFirBackend` / `CudaFirBackend`（`FirStream` 语义体现在按
+  stream id 调用 `setFilter` / `process` / `reset`）。
+- `CinemaAudioEngine` 的直达与反射 4096-tap FIR 已改成
+  “`beginBlock()` → `process(stream, …)` → `endBlock()` → 读取输出”的批量流程；
+  late bus 仍为 CPU / RIR 路径。
 - 默认仍是 CPU。启用 CUDA：
 
   ```text
@@ -314,9 +316,11 @@ FirBackend chooseBackend() {
   - 直达 + 反射 FIR 均已批量到一次 kernel launch。
   - 每个引擎仍分配自己的 device 缓冲区（约 12 MB），关闭时释放。
   - 高阶路径求解仍在 render thread；`latePathStepBudgetMillis=4` 时每 tick 可能有 4 ms 峰值。
-  - 后续 order-3/4 late-field ray tracing 计划使用 **CUDA 硬件加速**（更高阶叠加、
-    更多 rays/bounces、时间累积），order-1/2 早期反射仍用 image solver。详见
-    [LATE-PATH-SOLVER-PERFORMANCE.md](reference/LATE-PATH-SOLVER-PERFORMANCE.md)。
+  - RT / specular / ARD 的 CUDA 加速现状见
+    [R5-ACOUSTIC-OVERHAUL.md](../acoustics/R5-ACOUSTIC-OVERHAUL.md)：`CudaRayTracer`（order ≥3 晚场 +
+    order 1–2 NEE early + 8 带 EDR）、`CudaSpecularSolver`/`CudaSpecularPath`（opt-in，
+    order 1–3）、`ArdMultiBoxCudaSolver`（multibox GPU-ARD）。历史性能分析见
+    [LATE-PATH-SOLVER-PERFORMANCE.md](../acoustics/reference/LATE-PATH-SOLVER-PERFORMANCE.md)。
 
 ## 11. 未决问题
 

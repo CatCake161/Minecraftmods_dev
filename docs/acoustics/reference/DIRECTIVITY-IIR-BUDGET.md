@@ -166,7 +166,7 @@ profile 的指向性是 `H + V`（dB 相加），所以可以每轴一条链、�
 ## 8. 复现
 
 ```powershell
-$env:JAVA_HOME='C:\Users\Whuch\.jdks\openjdk-26.0.2.1'
+$env:JAVA_HOME='<path-to-jdk-25+>'
 
 # 主结果（精确曲线，全部 257 个 profile，含 2D 验证和 5°/2° 扫描）
 .\gradlew.bat directivityIirReport --console=plain --no-daemon `
