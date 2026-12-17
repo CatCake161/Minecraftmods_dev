@@ -26,8 +26,21 @@ import java.nio.file.Path;
  */
 public final class ClientReceiverCommand {
 	private static final int SEARCH_RADIUS_CHUNKS = 4;
+	private static final double SEARCH_RADIUS_BLOCKS = 16.0;
+	private static final double SEARCH_RADIUS_SQR = SEARCH_RADIUS_BLOCKS
+		* SEARCH_RADIUS_BLOCKS;
 
 	private ClientReceiverCommand() {
+	}
+
+	static boolean withinSearchRadius(double distanceSqr) {
+		return Double.isFinite(distanceSqr) && distanceSqr >= 0.0
+			&& distanceSqr <= SEARCH_RADIUS_SQR;
+	}
+
+	static String noReceiverMessage() {
+		return "No AV receiver within " + (int) SEARCH_RADIUS_BLOCKS
+			+ " blocks";
 	}
 
 	public static void register(CommandDispatcher<FabricClientCommandSource> dispatcher) {
@@ -189,7 +202,7 @@ public final class ClientReceiverCommand {
 						continue;
 					}
 					double distance = Vec3.atCenterOf(receiver.getBlockPos()).distanceToSqr(origin);
-					if (distance < bestDistance) {
+					if (withinSearchRadius(distance) && distance < bestDistance) {
 						bestDistance = distance;
 						best = receiver;
 					}
@@ -200,7 +213,7 @@ public final class ClientReceiverCommand {
 	}
 
 	private static int noReceiver(FabricClientCommandSource source) {
-		source.sendError(Component.literal("No AV receiver within 64 blocks"));
+		source.sendError(Component.literal(noReceiverMessage()));
 		return 0;
 	}
 }

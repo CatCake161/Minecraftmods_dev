@@ -6,6 +6,7 @@ import com.example.cinema.client.media.audio.decode.StreamingAudioDecoder;
 import com.example.cinema.client.media.audio.playback.CinemaAudioEngine;
 import com.example.cinema.client.media.ffmpeg.Ffmpeg;
 import com.example.cinema.client.media.video.CinemaVideoTexture;
+import com.example.cinema.client.media.video.FrameBufferPool;
 import com.example.cinema.client.media.video.VideoDecoder;
 import com.example.cinema.client.media.video.VideoFrame;
 import net.minecraft.client.Minecraft;
@@ -15,12 +16,20 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.TimeUnit;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Client-side cinema playback pipeline for one local file.
@@ -38,6 +47,9 @@ public final class CinemaPlayer implements AutoCloseable {
 
 	private static CinemaPlayer active;
 	private static CinemaAudioEngine legacyAudio;
+	private static final AtomicInteger legacyTextureSequence = new AtomicInteger();
+	private static final Queue<RenderCleanup> renderCleanups =
+		new ConcurrentLinkedQueue<>();
 
 	private final Minecraft client;
 	private final Path file;
@@ -51,6 +63,8 @@ public final class CinemaPlayer implements AutoCloseable {
 	private final AtomicBoolean running = new AtomicBoolean(true);
 	private final AtomicBoolean closed = new AtomicBoolean();
 	private final AtomicReference<Throwable> error = new AtomicReference<>();
+	private final AsyncTeardown teardown = new AsyncTeardown("cinema-player-cleanup");
+	private final CompletableFuture<Void> startPrerequisite;
 	private final Object seekLock = new Object();
 	private volatile StreamingAudioDecoder audioDecoder;
 	private volatile VideoDecoder videoDecoder;
@@ -85,12 +99,15 @@ public final class CinemaPlayer implements AutoCloseable {
 	private long pausedTotalNanos;
 
 	private CinemaPlayer(Minecraft client, Path file, double startSeconds, CinemaAudioEngine audio,
-						 ResourceLocation textureId, CinemaVideoTexture texture) throws IOException {
+						 ResourceLocation textureId, CinemaVideoTexture texture,
+						 CompletableFuture<Void> startPrerequisite) throws IOException {
 		Ffmpeg.ffmpeg();
 		this.client = client;
 		this.file = file;
 		this.startSeconds = startSeconds;
 		this.playbackFloorSeconds = startSeconds;
+		this.startPrerequisite = startPrerequisite == null
+			? CompletableFuture.completedFuture(null) : startPrerequisite;
 		String fileName = file.getFileName() == null ? "" : file.getFileName().toString();
 		this.audioOnly = MediaLibrary.isAudioFile(fileName);
 		this.audio = audio;
@@ -114,12 +131,17 @@ public final class CinemaPlayer implements AutoCloseable {
 		if (!Files.isRegularFile(file)) {
 			throw new IllegalArgumentException("not a local media file: " + file.getFileName());
 		}
-		stopActive(client);
+		CinemaPlayer previous = active;
+		active = null;
+		CompletableFuture<Void> gate = previous == null
+			? CompletableFuture.completedFuture(null) : previous.closeAsync();
 		if (legacyAudio == null) {
 			legacyAudio = new CinemaAudioEngine();
 		}
+		ResourceLocation textureId = Cinema.id(
+			"legacy_video_" + legacyTextureSequence.incrementAndGet());
 		CinemaPlayer player = new CinemaPlayer(client, file, Math.max(0.0, startSeconds),
-			legacyAudio, LEGACY_TEXTURE_ID, null);
+			legacyAudio, textureId, null, gate);
 		active = player;
 		player.start();
 		return player;
@@ -133,11 +155,19 @@ public final class CinemaPlayer implements AutoCloseable {
 	public static CinemaPlayer open(Minecraft client, Path file, double startSeconds,
 									CinemaAudioEngine audio, ResourceLocation textureId,
 									CinemaVideoTexture texture) throws IOException {
+		return open(client, file, startSeconds, audio, textureId, texture,
+			CompletableFuture.completedFuture(null));
+	}
+
+	static CinemaPlayer open(Minecraft client, Path file, double startSeconds,
+							 CinemaAudioEngine audio, ResourceLocation textureId,
+							 CinemaVideoTexture texture,
+							 CompletableFuture<Void> startPrerequisite) throws IOException {
 		if (!Files.isRegularFile(file)) {
 			throw new IllegalArgumentException("not a local media file: " + file.getFileName());
 		}
 		CinemaPlayer player = new CinemaPlayer(client, file, Math.max(0.0, startSeconds),
-			audio, textureId, texture);
+			audio, textureId, texture, startPrerequisite);
 		player.start();
 		return player;
 	}
@@ -219,7 +249,8 @@ public final class CinemaPlayer implements AutoCloseable {
 
 	/** True once audio has started or the first video frame has been presented. */
 	public boolean isStarted() {
-		return audio.isStarted() || playbackStartNanos >= 0;
+		return startPrerequisite.isDone()
+			&& (audio.isStarted() || playbackStartNanos >= 0);
 	}
 
 	public Throwable error() {
@@ -232,10 +263,6 @@ public final class CinemaPlayer implements AutoCloseable {
 			videoThread.start();
 		}
 		audioThread.start();
-		if (audioOnly) {
-			// There is no first video frame to trigger the audio clock.
-			audio.startPlayback();
-		}
 		CinemaLog.info(CinemaLog.PLAYER, "started {}{}", file.getFileName(),
 			audioOnly ? " (audio only)" : "");
 	}
@@ -245,7 +272,9 @@ public final class CinemaPlayer implements AutoCloseable {
 			return;
 		}
 		paused = value;
-		audio.setPaused(paused);
+		if (startPrerequisite.isDone()) {
+			audio.setPaused(paused);
+		}
 		if (audioUnavailable) {
 			long now = System.nanoTime();
 			if (paused) {
@@ -264,6 +293,9 @@ public final class CinemaPlayer implements AutoCloseable {
 
 	/** Current media position in seconds, from the audio clock or the wall clock. */
 	public double positionSeconds() {
+		if (!startPrerequisite.isDone()) {
+			return playbackFloorSeconds;
+		}
 		if (audioUnavailable) {
 			return wallClockTarget();
 		}
@@ -284,13 +316,21 @@ public final class CinemaPlayer implements AutoCloseable {
 	/**
 	 * Flushes queued media and restarts the active decoder(s) at {@code seconds}
 	 * without rebuilding the player, texture or OpenAL context.
+	 *
+	 * <p>Returns {@code false} before startup completes, after {@link #close()},
+	 * or once the required decoder threads have exited at end of file. Exited
+	 * decode threads are not restarted by this call.
 	 */
 	public boolean seekTo(double seconds) {
-		boolean audioActive = audioThread.isAlive() && !audioUnavailable;
-		boolean videoActive = !audioOnly && videoThread.isAlive();
-		if (!running.get() || (!audioActive && !audioUnavailable) || (!audioOnly && !videoActive)) {
+		boolean startDone = startPrerequisite.isDone();
+		boolean audioAlive = startDone && audioThread.isAlive();
+		boolean videoAlive = startDone && videoThread.isAlive();
+		if (!CinemaSeekGuard.canSeek(running.get(), startDone, audioAlive,
+			videoAlive, audioOnly, audioUnavailable)) {
 			return false;
 		}
+		boolean audioActive = audioAlive && !audioUnavailable;
+		boolean videoActive = !audioOnly && videoAlive;
 		double target = Math.max(0.0, seconds);
 		StreamingAudioDecoder audioRef;
 		VideoDecoder videoRef;
@@ -328,6 +368,9 @@ public final class CinemaPlayer implements AutoCloseable {
 							 StreamingAudioDecoder audioRef, VideoDecoder videoRef,
 							 boolean audioActive, boolean wasPaused) {
 		try {
+			if (!awaitStartPrerequisite()) {
+				return;
+			}
 			if (audioRef != null) {
 				audioRef.close();
 				// Unblock a decoder that is waiting to push into the engine queue.
@@ -403,7 +446,7 @@ public final class CinemaPlayer implements AutoCloseable {
 	 * uploads it to the video texture.
 	 */
 	public void presentFrame() {
-		if (!running.get() || paused) {
+		if (!running.get() || paused || !startPrerequisite.isDone()) {
 			return;
 		}
 		Throwable failure = error.get();
@@ -479,8 +522,27 @@ public final class CinemaPlayer implements AutoCloseable {
 		return playbackFloorSeconds + Math.max(0L, elapsed) / 1e9;
 	}
 
+	private boolean awaitStartPrerequisite() {
+		if (startPrerequisite.isDone()) {
+			return true;
+		}
+		try {
+			startPrerequisite.get();
+			return true;
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			return false;
+		} catch (ExecutionException e) {
+			return true;
+		}
+	}
+
 	private void decodeVideo() {
 		CinemaPrewarm.await();
+		if (!awaitStartPrerequisite() || !running.get()) {
+			return;
+		}
+		audio.setPaused(paused);
 		Ffmpeg.VideoInfo info;
 		try {
 			info = videoInfo;
@@ -594,6 +656,14 @@ public final class CinemaPlayer implements AutoCloseable {
 
 	private void decodeAudio() {
 		CinemaPrewarm.await();
+		if (!awaitStartPrerequisite() || !running.get()) {
+			return;
+		}
+		audio.setPaused(paused);
+		if (audioOnly) {
+			// There is no first video frame to trigger the audio clock.
+			audio.startPlayback();
+		}
 		while (running.get()) {
 			double start;
 			long generation;
@@ -728,77 +798,207 @@ public final class CinemaPlayer implements AutoCloseable {
 	}
 
 	/**
-	 * Stops this player but keeps the shared audio engine's OpenAL source pool
-	 * allocated. Full-restart seeks use this so only the decoders are reopened,
-	 * not the audio backend.
+	 * Starts asynchronous close and returns the teardown future. Callers that
+	 * own shared resources can pass it as the next player's start prerequisite.
 	 */
-	public void closeForRestart(double nextStartSeconds) {
-		closeInternal(true, Math.max(0.0, nextStartSeconds));
+	CompletableFuture<Void> closeAsync() {
+		closeInternal(false, 0.0);
+		return teardown.completion();
 	}
 
-	private void closeInternal(boolean reuseAudioSources, double nextStartSeconds) {
+	/**
+	 * Stops this player asynchronously but keeps the shared audio engine's
+	 * OpenAL source pool allocated. The returned future completes after the old
+	 * decoders/threads are gone and the engine has been flushed.
+	 */
+	public CompletableFuture<Void> closeForRestart(double nextStartSeconds) {
+		return closeInternal(true, Math.max(0.0, nextStartSeconds));
+	}
+
+	private CompletableFuture<Void> closeInternal(boolean reuseAudioSources,
+												  double nextStartSeconds) {
 		if (!closed.compareAndSet(false, true)) {
-			return;
+			return teardown.completion();
 		}
 		running.set(false);
 		Thread worker = seekWorker;
 		if (worker != null) {
 			worker.interrupt();
-			try {
-				worker.join(1_000L);
-			} catch (InterruptedException e) {
-				Thread.currentThread().interrupt();
-			}
 		}
-		// Stop both decoders and wait for their threads BEFORE resetting the
-		// engine. Otherwise the old decoder can submit a stale chunk after the
-		// reset and it will be heard as residue from the previous media.
-		VideoDecoder decoder = videoDecoder;
-		if (decoder != null) {
-			decoder.close();
-		}
-		StreamingAudioDecoder audioDecoderRef = audioDecoder;
-		if (audioDecoderRef != null) {
-			audioDecoderRef.close();
-		}
-		audio.clearInput();
-		drainQueuedVideoFrames();
 		videoThread.interrupt();
 		audioThread.interrupt();
-		try {
-			videoThread.join(1_000);
-			audioThread.join(1_000);
-		} catch (InterruptedException e) {
-			Thread.currentThread().interrupt();
+		queueRenderCleanup();
+		boolean started = teardown.start(() ->
+			backgroundClose(reuseAudioSources, nextStartSeconds));
+		if (!started && teardown.failure() != null) {
+			CinemaLog.warn(CinemaLog.PLAYER,
+				"player teardown could not start", teardown.failure());
 		}
-		audio.clearInput();
-		if (reuseAudioSources) {
-			// Keep the OpenAL sources/buffers; stop/unqueue them and move the
-			// clock to the next start. performFlush() rewinds each source and
-			// falls back to a source-pool rebuild if OpenAL reports a problem.
-			audio.flush(nextStartSeconds);
-		} else {
-			audio.reset();
-		}
-		if (!pendingUploads.isEmpty()) {
-			texture.finishUploads();
-			while (!pendingUploads.isEmpty()) {
-				PendingUpload upload = pendingUploads.removeFirst();
-				texture.isUploadComplete(upload.fence());
-				upload.frame().release();
+		return teardown.completion();
+	}
+
+	private void queueRenderCleanup() {
+		if (pendingUploads.isEmpty() && !ownsTexture) {
+			if (pendingFrame != null) {
+				pendingFrame.release();
+				pendingFrame = null;
 			}
+			drainQueuedVideoFrames();
+			FrameBufferPool.trim();
+			return;
 		}
+		List<PendingUpload> uploads = new ArrayList<>(pendingUploads);
+		pendingUploads.clear();
+		renderCleanups.add(new RenderCleanup(client, texture, textureId,
+			ownsTexture, uploads));
 		if (pendingFrame != null) {
 			pendingFrame.release();
 			pendingFrame = null;
 		}
-		VideoFrame queued;
-		while ((queued = frames.poll()) != null) {
-			queued.release();
+		drainQueuedVideoFrames();
+	}
+
+	private void backgroundClose(boolean reuseAudioSources,
+								 double nextStartSeconds) {
+		long deadlineNanos = System.nanoTime()
+			+ TimeUnit.MILLISECONDS.toNanos(1_500L);
+		try {
+			Thread seek = seekWorker;
+			if (seek != null) {
+				seek.interrupt();
+				joinUntil(seek, deadlineNanos);
+			}
+			VideoDecoder decoder = videoDecoder;
+			if (decoder != null) {
+				decoder.close();
+			}
+			StreamingAudioDecoder audioDecoderRef = audioDecoder;
+			if (audioDecoderRef != null) {
+				audioDecoderRef.close();
+			}
+			audio.clearInput();
+			joinUntil(videoThread, deadlineNanos);
+			joinUntil(audioThread, deadlineNanos);
+			if (videoThread.isAlive() || audioThread.isAlive()) {
+				CinemaLog.warn(CinemaLog.PLAYER,
+					"cinema media threads did not stop before the close deadline");
+			}
+			audio.clearInput();
+			drainQueuedVideoFrames();
+			if (reuseAudioSources) {
+				// Keep the OpenAL sources/buffers; stop/unqueue them and move
+				// the clock to the next start. The next player waits on our
+				// teardown future before submitting any audio.
+				audio.flush(nextStartSeconds);
+			} else {
+				audio.reset();
+			}
+		} catch (Throwable t) {
+			CinemaLog.warn(CinemaLog.PLAYER, "player teardown failed", t);
+		} finally {
+			FrameBufferPool.trim();
+			CinemaLog.info(CinemaLog.PLAYER,
+				"stopped (presented={}, dropped={})", presented, dropped);
 		}
-		if (ownsTexture) {
-			client.getTextureManager().release(textureId);
+	}
+
+	private static void joinUntil(Thread thread, long deadlineNanos) {
+		if (thread == null || thread == Thread.currentThread()) {
+			return;
 		}
-		CinemaLog.info(CinemaLog.PLAYER, "stopped (presented={}, dropped={})", presented, dropped);
+		long remaining = deadlineNanos - System.nanoTime();
+		if (remaining <= 0L) {
+			return;
+		}
+		try {
+			thread.join(Math.max(1L,
+				TimeUnit.NANOSECONDS.toMillis(remaining)));
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
+	}
+
+	/**
+	 * Drops idle cached direct frame buffers. Active frames keep their leases.
+	 */
+	public static void trimFrameBufferCache() {
+		FrameBufferPool.trim();
+	}
+
+	/**
+	 * Render-thread cleanup queue: upload fences are polled without glFinish,
+	 * and owned textures are released only after their pending GPU reads finish.
+	 */
+	static void tickCleanup() {
+		if (renderCleanups.isEmpty()) {
+			return;
+		}
+		Iterator<RenderCleanup> iterator = renderCleanups.iterator();
+		while (iterator.hasNext()) {
+			RenderCleanup cleanup = iterator.next();
+			try {
+				if (cleanup.tick()) {
+					iterator.remove();
+					FrameBufferPool.trim();
+				}
+			} catch (Throwable t) {
+				CinemaLog.warn(CinemaLog.VIDEO_TEXTURE,
+					"deferred video cleanup failed", t);
+				cleanup.abort();
+				iterator.remove();
+				FrameBufferPool.trim();
+			}
+		}
+	}
+
+	private static final class RenderCleanup {
+		private final Minecraft client;
+		private final CinemaVideoTexture texture;
+		private final ResourceLocation textureId;
+		private final boolean ownsTexture;
+		private final List<PendingUpload> uploads;
+		private boolean textureReleased;
+
+		private RenderCleanup(Minecraft client, CinemaVideoTexture texture,
+							  ResourceLocation textureId, boolean ownsTexture,
+							  List<PendingUpload> uploads) {
+			this.client = client;
+			this.texture = texture;
+			this.textureId = textureId;
+			this.ownsTexture = ownsTexture;
+			this.uploads = uploads;
+		}
+
+		private boolean tick() {
+			Iterator<PendingUpload> iterator = uploads.iterator();
+			while (iterator.hasNext()) {
+				PendingUpload upload = iterator.next();
+				if (texture.isUploadComplete(upload.fence())) {
+					iterator.remove();
+					upload.frame().release();
+				}
+			}
+			if (uploads.isEmpty() && ownsTexture && !textureReleased) {
+				client.getTextureManager().release(textureId);
+				textureReleased = true;
+			}
+			return uploads.isEmpty()
+				&& (!ownsTexture || textureReleased);
+		}
+
+		private void abort() {
+			for (PendingUpload upload : uploads) {
+				upload.frame().release();
+			}
+			uploads.clear();
+			if (ownsTexture && !textureReleased) {
+				try {
+					client.getTextureManager().release(textureId);
+				} catch (Throwable ignored) {
+					texture.close();
+				}
+				textureReleased = true;
+			}
+		}
 	}
 }

@@ -15,23 +15,23 @@ import java.util.Locale;
 /**
  * One speaker data profile.
  *
- * <p>This is the data model for the speaker data spike. It supports two analytic
- * patterns used by subwoofers (omni and cardioid), a measured table with
- * horizontal/vertical SPL cuts, and an enclosure label for subwoofers (sealed or
- * ported). Directivity is normalized to the on-axis response at evaluation
- * time.
+ * <p>The speaker data model supports two analytic patterns used by
+ * subwoofers (omni and cardioid), a measured table with horizontal/vertical
+ * SPL cuts, and an enclosure label for subwoofers (sealed or ported).
+ * Directivity is normalized to the on-axis response at evaluation time.
  *
  * <p>Measured profiles retain the raw measurement frequency grid and the raw
  * on-axis absolute SPL. {@link #onAxisEqGainDb(double)} exposes the on-axis
- * response normalized to its full-band energy average for future per-speaker
- * EQ. This keeps the overall on-axis loudness comparable between models. The
- * current playback path still applies only the per-speaker SPL gain.
+ * response normalized to its full-band energy average for frequency shaping
+ * in acoustic FIR targets and per-speaker EQ. This keeps the overall on-axis
+ * loudness comparable between models; speaker trim remains a separate SPL
+ * gain.
  *
  * <p>The profile's low/high frequency range is the on-axis -3 dB band. It is
- * metadata for display, bass management and future crossovers; it is not used
- * as the response-evaluation clamp. Measured profiles keep evaluating over the
- * full measured grid so the FIR can reproduce the measured roll-off outside
- * the -3 dB band.
+ * metadata for display, bass management and subwoofer-band setup; it is not
+ * used as the response-evaluation clamp. Measured profiles keep evaluating
+ * over the full measured grid so the FIR can reproduce the measured roll-off
+ * outside the -3 dB band.
  */
 public final class SpeakerDataProfile {
 	public enum Enclosure {
@@ -187,8 +187,8 @@ public final class SpeakerDataProfile {
 	 * Relative directivity gain in dB at a direction and frequency. The on-axis
 	 * direction is 0 dB. Measured profiles subtract the measured on-axis response
 	 * (or the horizontal/vertical 0-degree row when the on-axis curve is absent)
-	 * and combine H/V cuts as a separable pattern; this is a spike approximation,
-	 * not a full 3D balloon.
+	 * and combine H/V cuts as a separable pattern; this is a separable H/V
+	 * engineering approximation, not a full 3D balloon.
 	 */
 	public double gainDb(double horizontalDegrees, double verticalDegrees, double frequencyHz) {
 		double frequency = clampFrequency(frequencyHz);

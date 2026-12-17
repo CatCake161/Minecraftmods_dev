@@ -45,10 +45,10 @@ public final class ClientM0Command {
 				M0SceneExporter.export(Minecraft.getInstance(), name, margin);
 			source.sendFeedback(Component.literal(String.format(Locale.ROOT,
 				"cinema_m0: wrote %s (%dx%dx%d, solid=%d, quads=%d, "
-					+ "speakers=%d, materials=%s)",
+					+ "speakers=%d, materials=%s, fingerprint=%s)",
 				result.directory(), result.sizeX(), result.sizeY(),
 				result.sizeZ(), result.solidCells(), result.quads(),
-				result.speakers(), result.materials())));
+				result.speakers(), result.materials(), result.fingerprint())));
 			source.sendFeedback(Component.literal(
 				"cinema_m0: next -> /cinema_ir 5 (high-frequency reference), "
 					+ "then run tools/m0/m0_pffdtd.py with --engine cpu-python "

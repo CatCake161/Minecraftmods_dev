@@ -20,8 +20,8 @@ import java.util.Set;
 /**
  * Six-channel geometric late-reflection bus.
  *
- * <p>This is the renderer prototype for the higher-order image-source path
- * spike. Each tap reads the raw source channel from a shared history ring,
+ * <p>This is the renderer path for the higher-order image-source late
+ * field. Each tap reads the raw source channel from a shared history ring,
  * applies its own delay, gain and one-pole damping, and accumulates into one or
  * more output channels with energy-normalized VBAP weights (with
  * 3D/horizontal/nearest/diffuse fallbacks). It deliberately does not allocate
@@ -53,21 +53,37 @@ public final class LateReflectionBus {
 
 	private int writeIndex;
 	private int tapCount;
-	private String[] tapKeys = new String[0];
-	private int[] tapChannels = new int[0];
-	private double[] tapDelays = new double[0];
-	private double[] tapGains = new double[0];
-	private double[] tapAlphas = new double[0];
-	private double[] tapStates = new double[0];
-	private MaterialReflectionFilter[] tapFilters =
-		new MaterialReflectionFilter[0];
-	private double[] tapFilterStates = new double[0];
-	private float[] tapFadeGains = new float[0];
-	private float[] tapFadeTargets = new float[0];
-	private int[] tapOutputStarts = new int[0];
-	private int[] tapOutputCounts = new int[0];
-	private int[] tapOutputChannels = new int[0];
-	private float[] tapOutputWeights = new float[0];
+	private String[] tapKeys;
+	private int[] tapChannels;
+	private double[] tapDelays;
+	private double[] tapGains;
+	private double[] tapAlphas;
+	private double[] tapStates;
+	private MaterialReflectionFilter[] tapFilters;
+	private double[] tapFilterStates;
+	private float[] tapFadeGains;
+	private float[] tapFadeTargets;
+	private int[] tapOutputStarts;
+	private int[] tapOutputCounts;
+	private int[] tapOutputChannels;
+	private float[] tapOutputWeights;
+	private String[] nextTapKeys;
+	private int[] nextTapChannels;
+	private double[] nextTapDelays;
+	private double[] nextTapGains;
+	private double[] nextTapAlphas;
+	private double[] nextTapStates;
+	private MaterialReflectionFilter[] nextTapFilters;
+	private double[] nextTapFilterStates;
+	private float[] nextTapFadeGains;
+	private float[] nextTapFadeTargets;
+	private int[] nextTapOutputStarts;
+	private int[] nextTapOutputCounts;
+	private int[] nextTapOutputChannels;
+	private float[] nextTapOutputWeights;
+	private boolean[] matchedScratch;
+	private final Set<String> newKeysScratch = new HashSet<>();
+	private final Map<String, Integer> oldByKeyScratch = new HashMap<>();
 	private int outputCount = CHANNELS;
 	private float outputGain = 1.0f;
 
@@ -96,6 +112,37 @@ public final class LateReflectionBus {
 		for (int channel = 0; channel < CHANNELS; channel++) {
 			history[channel] = new float[historyFrames];
 		}
+		int tapCapacity = Math.max(1, maxTaps * 2);
+		int outputCapacity = tapCapacity * MAX_OUTPUT_CHANNELS;
+		tapKeys = new String[tapCapacity];
+		tapChannels = new int[tapCapacity];
+		tapDelays = new double[tapCapacity];
+		tapGains = new double[tapCapacity];
+		tapAlphas = new double[tapCapacity];
+		tapStates = new double[tapCapacity];
+		tapFilters = new MaterialReflectionFilter[tapCapacity];
+		tapFilterStates = new double[tapCapacity * 6];
+		tapFadeGains = new float[tapCapacity];
+		tapFadeTargets = new float[tapCapacity];
+		tapOutputStarts = new int[tapCapacity];
+		tapOutputCounts = new int[tapCapacity];
+		tapOutputChannels = new int[outputCapacity];
+		tapOutputWeights = new float[outputCapacity];
+		nextTapKeys = new String[tapCapacity];
+		nextTapChannels = new int[tapCapacity];
+		nextTapDelays = new double[tapCapacity];
+		nextTapGains = new double[tapCapacity];
+		nextTapAlphas = new double[tapCapacity];
+		nextTapStates = new double[tapCapacity];
+		nextTapFilters = new MaterialReflectionFilter[tapCapacity];
+		nextTapFilterStates = new double[tapCapacity * 6];
+		nextTapFadeGains = new float[tapCapacity];
+		nextTapFadeTargets = new float[tapCapacity];
+		nextTapOutputStarts = new int[tapCapacity];
+		nextTapOutputCounts = new int[tapCapacity];
+		nextTapOutputChannels = new int[outputCapacity];
+		nextTapOutputWeights = new float[outputCapacity];
+		matchedScratch = new boolean[tapCapacity];
 	}
 
 	/**
@@ -384,7 +431,45 @@ public final class LateReflectionBus {
 	 * floor disables gain filtering except for the existing {@code gain > 0}
 	 * validity check.
 	 */
-	public void setTaps(List<Tap> taps, double maxDelaySeconds, double minGain) {
+	/**
+	 * Immutable, off-thread prepared tap update. The audio thread only swaps
+	 * fixed-capacity state arrays in {@link #applyPreparedTaps(PreparedTaps)}.
+	 */
+	public static final class PreparedTaps {
+		private final int count;
+		private final String[] keys;
+		private final int[] channels;
+		private final double[] delays;
+		private final double[] gains;
+		private final double[] alphas;
+		private final MaterialReflectionFilter[] filters;
+		private final int[] outputStarts;
+		private final int[] outputCounts;
+		private final int[] outputChannels;
+		private final float[] outputWeights;
+
+		private PreparedTaps(int count, String[] keys, int[] channels,
+							 double[] delays, double[] gains, double[] alphas,
+							 MaterialReflectionFilter[] filters,
+							 int[] outputStarts, int[] outputCounts,
+							 int[] outputChannels, float[] outputWeights) {
+			this.count = count;
+			this.keys = keys;
+			this.channels = channels;
+			this.delays = delays;
+			this.gains = gains;
+			this.alphas = alphas;
+			this.filters = filters;
+			this.outputStarts = outputStarts;
+			this.outputCounts = outputCounts;
+			this.outputChannels = outputChannels;
+			this.outputWeights = outputWeights;
+		}
+	}
+
+	/** Filters, sorts and flattens taps without touching live bus state. */
+	public PreparedTaps prepareTaps(List<Tap> taps, double maxDelaySeconds,
+									double minGain) {
 		double historyLimit = historyFrames / (double) sampleRate;
 		double limit = Double.isFinite(maxDelaySeconds)
 			? Math.max(0.0, Math.min(maxDelaySeconds, historyLimit))
@@ -400,145 +485,222 @@ public final class LateReflectionBus {
 			}
 		}
 		valid.sort(Comparator.comparingDouble(Tap::gain).reversed());
-		int newCount = Math.min(maxTaps, valid.size());
-
-		// Keep the previous generation around long enough to fade out removed
-		// taps. The audio thread only rewrites the live arrays after every old
-		// value needed for matching has been copied here.
-		int oldCount = tapCount;
-		String[] oldKeys = Arrays.copyOf(tapKeys, oldCount);
-		int[] oldChannels = Arrays.copyOf(tapChannels, oldCount);
-		double[] oldDelays = Arrays.copyOf(tapDelays, oldCount);
-		double[] oldGains = Arrays.copyOf(tapGains, oldCount);
-		double[] oldAlphas = Arrays.copyOf(tapAlphas, oldCount);
-		double[] oldStates = Arrays.copyOf(tapStates, oldCount);
-		MaterialReflectionFilter[] oldFilters = Arrays.copyOf(tapFilters, oldCount);
-		double[] oldFilterStates = Arrays.copyOf(tapFilterStates, oldCount * 6);
-		float[] oldFades = Arrays.copyOf(tapFadeGains, oldCount);
-		int[] oldOutputStarts = Arrays.copyOf(tapOutputStarts, oldCount);
-		int[] oldOutputCounts = Arrays.copyOf(tapOutputCounts, oldCount);
-		int[] oldOutputChannels = Arrays.copyOf(tapOutputChannels,
-			tapOutputChannels.length);
-		float[] oldOutputWeights = Arrays.copyOf(tapOutputWeights,
-			tapOutputWeights.length);
-
-		Set<String> newKeys = new HashSet<>();
-		int newOutputCount = 0;
-		for (int i = 0; i < newCount; i++) {
+		int count = Math.min(maxTaps, valid.size());
+		String[] keys = new String[count];
+		int[] channels = new int[count];
+		double[] delays = new double[count];
+		double[] gains = new double[count];
+		double[] alphas = new double[count];
+		MaterialReflectionFilter[] filters =
+			new MaterialReflectionFilter[count];
+		int[] outputStarts = new int[count];
+		int[] outputCounts = new int[count];
+		int totalOutputs = 0;
+		for (int i = 0; i < count; i++) {
 			Tap tap = valid.get(i);
-			if (!tap.key().isEmpty()) {
-				newKeys.add(tap.key());
-			}
-			newOutputCount += tap.outputChannels().length;
+			keys[i] = tap.key();
+			channels[i] = tap.channel();
+			delays[i] = tap.delaySeconds() * sampleRate;
+			gains[i] = tap.gain();
+			alphas[i] = dampingAlpha(tap.dampingHz());
+			filters[i] = tap.materialFilter();
+			totalOutputs += tap.outputChannels().length;
 		}
-		Map<String, Integer> oldByKey = new HashMap<>();
+		int[] outputChannels = new int[totalOutputs];
+		float[] outputWeights = new float[totalOutputs];
+		int outputIndex = 0;
+		for (int i = 0; i < count; i++) {
+			Tap tap = valid.get(i);
+			outputStarts[i] = outputIndex;
+			int[] channelsForTap = tap.outputChannels();
+			float[] weightsForTap = tap.outputWeights();
+			outputCounts[i] = channelsForTap.length;
+			for (int j = 0; j < channelsForTap.length; j++) {
+				outputChannels[outputIndex] = channelsForTap[j];
+				outputWeights[outputIndex] = weightsForTap[j];
+				outputIndex++;
+			}
+		}
+		return new PreparedTaps(count, keys, channels, delays, gains, alphas,
+			filters, outputStarts, outputCounts, outputChannels,
+			outputWeights);
+	}
+
+	public void setTaps(List<Tap> taps, double maxDelaySeconds, double minGain) {
+		applyPreparedTaps(prepareTaps(taps, maxDelaySeconds, minGain));
+	}
+
+	/**
+	 * Audio-thread apply path: uses only preallocated arrays/maps, keeps the
+	 * fading previous generation, preserves per-tap filter state and swaps the
+	 * prepared arrays into place without allocating.
+	 */
+	public void applyPreparedTaps(PreparedTaps prepared) {
+		if (prepared == null) {
+			return;
+		}
+		int newCount = prepared.count;
+		newKeysScratch.clear();
+		for (int i = 0; i < newCount; i++) {
+			if (!prepared.keys[i].isEmpty()) {
+				newKeysScratch.add(prepared.keys[i]);
+			}
+		}
+		int oldCount = tapCount;
+		oldByKeyScratch.clear();
 		for (int i = 0; i < oldCount; i++) {
-			if (!oldKeys[i].isEmpty()) {
-				oldByKey.putIfAbsent(oldKeys[i], i);
+			if (!tapKeys[i].isEmpty()) {
+				oldByKeyScratch.putIfAbsent(tapKeys[i], i);
 			}
 		}
-		boolean[] matched = new boolean[oldCount];
+		Arrays.fill(matchedScratch, 0, oldCount, false);
 		int capacity = maxTaps + Math.min(maxTaps, oldCount);
 		int keepBudget = Math.max(0, capacity - newCount);
 		int keepCount = 0;
 		int oldKeptOutputCount = 0;
 		for (int i = 0; i < oldCount; i++) {
-			boolean keep = !oldKeys[i].isEmpty()
-				&& !newKeys.contains(oldKeys[i]) && oldFades[i] > 0.0f;
+			boolean keep = !tapKeys[i].isEmpty()
+				&& !newKeysScratch.contains(tapKeys[i])
+				&& tapFadeGains[i] > 0.0f;
 			if (keep && keepCount < keepBudget) {
 				keepCount++;
-				oldKeptOutputCount += oldOutputCounts[i];
+				oldKeptOutputCount += tapOutputCounts[i];
 			}
 		}
-		ensureCapacity(newCount + keepCount,
-			newOutputCount + oldKeptOutputCount);
-
 		int outputIndex = 0;
 		int write = 0;
 		for (int i = 0; i < newCount; i++) {
-			Tap tap = valid.get(i);
+			String key = prepared.keys[i];
 			int old = -1;
-			if (!tap.key().isEmpty()) {
-				Integer found = oldByKey.get(tap.key());
+			if (!key.isEmpty()) {
+				Integer found = oldByKeyScratch.get(key);
 				if (found != null) {
 					old = found;
 				}
-			} else if (i < oldCount && oldKeys[i].isEmpty()) {
-				// Tests and legacy callers without keys: preserve state by
+			} else if (i < oldCount && tapKeys[i].isEmpty()) {
+				// Tests and legacy callers without keys preserve state by
 				// position instead of forcing a fade-in on every update.
 				old = i;
 			}
-			double state = old >= 0 ? oldStates[old] : 0.0;
+			double state = old >= 0 ? tapStates[old] : 0.0;
 			boolean filterChanged = old >= 0
-				&& !Objects.equals(oldFilters[old], tap.materialFilter());
-			float fade = old >= 0 ? oldFades[old]
+				&& !Objects.equals(tapFilters[old], prepared.filters[i]);
+			float fade = old >= 0 ? tapFadeGains[old]
 				: (fadeInFrames > 0 ? 0.0f : 1.0f);
 			if (filterChanged) {
 				fade = 0.0f;
 			}
 			if (old >= 0) {
-				matched[old] = true;
+				matchedScratch[old] = true;
 			}
-			writeTap(write, tap, state, fade, 1.0f, outputIndex);
+			writeTapPrepared(write, prepared, i, state, fade, 1.0f,
+				outputIndex);
 			if (old >= 0 && !filterChanged) {
-				System.arraycopy(oldFilterStates, old * 6, tapFilterStates,
-					write * 6, 6);
+				System.arraycopy(tapFilterStates, old * 6,
+					nextTapFilterStates, write * 6, 6);
 			}
-			outputIndex += tap.outputChannels().length;
+			outputIndex += prepared.outputCounts[i];
 			write++;
 		}
 		for (int i = 0; i < oldCount && write < newCount + keepCount; i++) {
-			if (matched[i] || oldKeys[i].isEmpty()
-				|| newKeys.contains(oldKeys[i]) || oldFades[i] <= 0.0f) {
+			if (matchedScratch[i] || tapKeys[i].isEmpty()
+				|| newKeysScratch.contains(tapKeys[i])
+				|| tapFadeGains[i] <= 0.0f) {
 				continue;
 			}
-			tapKeys[write] = oldKeys[i];
-			tapChannels[write] = oldChannels[i];
-			tapDelays[write] = oldDelays[i];
-			tapGains[write] = oldGains[i];
-			tapAlphas[write] = oldAlphas[i];
-			tapStates[write] = oldStates[i];
-			tapFilters[write] = oldFilters[i];
-			System.arraycopy(oldFilterStates, i * 6, tapFilterStates,
-				write * 6, 6);
-			tapFadeGains[write] = oldFades[i];
-			tapFadeTargets[write] = 0.0f;
-			tapOutputStarts[write] = outputIndex;
-			tapOutputCounts[write] = oldOutputCounts[i];
-			int oldStart = oldOutputStarts[i];
-			for (int j = 0; j < oldOutputCounts[i]; j++) {
-				tapOutputChannels[outputIndex] = oldOutputChannels[oldStart + j];
-				tapOutputWeights[outputIndex] = oldOutputWeights[oldStart + j];
+			nextTapKeys[write] = tapKeys[i];
+			nextTapChannels[write] = tapChannels[i];
+			nextTapDelays[write] = tapDelays[i];
+			nextTapGains[write] = tapGains[i];
+			nextTapAlphas[write] = tapAlphas[i];
+			nextTapStates[write] = tapStates[i];
+			nextTapFilters[write] = tapFilters[i];
+			System.arraycopy(tapFilterStates, i * 6,
+				nextTapFilterStates, write * 6, 6);
+			nextTapFadeGains[write] = tapFadeGains[i];
+			nextTapFadeTargets[write] = 0.0f;
+			nextTapOutputStarts[write] = outputIndex;
+			nextTapOutputCounts[write] = tapOutputCounts[i];
+			int oldStart = tapOutputStarts[i];
+			for (int j = 0; j < tapOutputCounts[i]; j++) {
+				nextTapOutputChannels[outputIndex] =
+					tapOutputChannels[oldStart + j];
+				nextTapOutputWeights[outputIndex] =
+					tapOutputWeights[oldStart + j];
 				outputIndex++;
 			}
 			write++;
 		}
 		tapCount = write;
+		String[] swapKeys = tapKeys;
+		tapKeys = nextTapKeys;
+		nextTapKeys = swapKeys;
+		int[] swapInts = tapChannels;
+		tapChannels = nextTapChannels;
+		nextTapChannels = swapInts;
+		double[] swapDoubles = tapDelays;
+		tapDelays = nextTapDelays;
+		nextTapDelays = swapDoubles;
+		swapDoubles = tapGains;
+		tapGains = nextTapGains;
+		nextTapGains = swapDoubles;
+		swapDoubles = tapAlphas;
+		tapAlphas = nextTapAlphas;
+		nextTapAlphas = swapDoubles;
+		swapDoubles = tapStates;
+		tapStates = nextTapStates;
+		nextTapStates = swapDoubles;
+		MaterialReflectionFilter[] swapFilters = tapFilters;
+		tapFilters = nextTapFilters;
+		nextTapFilters = swapFilters;
+		swapDoubles = tapFilterStates;
+		tapFilterStates = nextTapFilterStates;
+		nextTapFilterStates = swapDoubles;
+		float[] swapFloats = tapFadeGains;
+		tapFadeGains = nextTapFadeGains;
+		nextTapFadeGains = swapFloats;
+		swapFloats = tapFadeTargets;
+		tapFadeTargets = nextTapFadeTargets;
+		nextTapFadeTargets = swapFloats;
+		swapInts = tapOutputStarts;
+		tapOutputStarts = nextTapOutputStarts;
+		nextTapOutputStarts = swapInts;
+		swapInts = tapOutputCounts;
+		tapOutputCounts = nextTapOutputCounts;
+		nextTapOutputCounts = swapInts;
+		swapInts = tapOutputChannels;
+		tapOutputChannels = nextTapOutputChannels;
+		nextTapOutputChannels = swapInts;
+		swapFloats = tapOutputWeights;
+		tapOutputWeights = nextTapOutputWeights;
+		nextTapOutputWeights = swapFloats;
 	}
 
-	private void writeTap(int index, Tap tap, double state, float fade,
-						  float fadeTarget, int outputIndex) {
-		tapKeys[index] = tap.key();
-		tapChannels[index] = tap.channel();
-		tapDelays[index] = tap.delaySeconds() * sampleRate;
-		tapGains[index] = tap.gain();
-		tapAlphas[index] = dampingAlpha(tap.dampingHz());
-		tapStates[index] = state;
-		tapFilters[index] = tap.materialFilter();
-		Arrays.fill(tapFilterStates, index * 6, index * 6 + 6, 0.0);
-		tapFadeGains[index] = fade;
-		tapFadeTargets[index] = fadeTarget;
-		int[] channels = tap.outputChannels();
-		float[] weights = tap.outputWeights();
-		tapOutputStarts[index] = outputIndex;
-		tapOutputCounts[index] = channels.length;
-		for (int j = 0; j < channels.length; j++) {
-			tapOutputChannels[outputIndex] = channels[j];
-			tapOutputWeights[outputIndex] = weights[j];
+	private void writeTapPrepared(int index, PreparedTaps prepared, int source,
+								  double state, float fade, float fadeTarget,
+								  int outputIndex) {
+		nextTapKeys[index] = prepared.keys[source];
+		nextTapChannels[index] = prepared.channels[source];
+		nextTapDelays[index] = prepared.delays[source];
+		nextTapGains[index] = prepared.gains[source];
+		nextTapAlphas[index] = prepared.alphas[source];
+		nextTapStates[index] = state;
+		nextTapFilters[index] = prepared.filters[source];
+		Arrays.fill(nextTapFilterStates, index * 6, index * 6 + 6, 0.0);
+		nextTapFadeGains[index] = fade;
+		nextTapFadeTargets[index] = fadeTarget;
+		nextTapOutputStarts[index] = outputIndex;
+		int length = prepared.outputCounts[source];
+		nextTapOutputCounts[index] = length;
+		int start = prepared.outputStarts[source];
+		for (int j = 0; j < length; j++) {
+			nextTapOutputChannels[outputIndex] =
+				prepared.outputChannels[start + j];
+			nextTapOutputWeights[outputIndex] =
+				prepared.outputWeights[start + j];
 			outputIndex++;
 		}
 	}
-
 	public void setOutputGain(float gain) {
 		outputGain = Float.isFinite(gain) ? Math.max(0.0f, gain) : 0.0f;
 	}

@@ -30,6 +30,7 @@ public final class ArdMultiBoxCudaSolver {
 	public static final int MAX_MODES_PER_BOX = 1024 * 256;
 	private static final int MAX_DYNAMIC_SHARED = 131_072;
 	private static final int ATTR_MAX_DYNAMIC_SHARED = 8;
+	private static final int MAX_STEPS = 4_000_000;
 
 	private static final Object INIT = new Object();
 	private static final ReentrantLock GPU = new ReentrantLock();
@@ -70,38 +71,75 @@ public final class ArdMultiBoxCudaSolver {
 					+ model.modes());
 			}
 		}
+		int steps = computeSteps(lengthSeconds, sampleRate);
+		validateSharedMemory(plan, models);
 		if (!ensure()) {
 			throw new IllegalStateException("CUDA multi-box ARD unavailable");
 		}
-		validateSharedMemory(plan, models);
-		int steps = Math.max(1, (int) Math.round(lengthSeconds * sampleRate));
 		GPU.lock();
+		CudaContext.CudaDriver cuda = driver;
+		Pointer ctx = context;
 		boolean ok = false;
 		try {
-			CudaContext.check(driver.cuCtxSetCurrent(context),
+			CudaContext.check(cuda.cuCtxSetCurrent(ctx),
 				"cuCtxSetCurrent(ard-mb)");
 			float[] result = run(plan, models, sourceBox, receiverBox,
 				fcHz, sampleRate, steps);
 			ok = true;
 			return result;
 		} finally {
-			if (!ok) {
-				try {
-					driver.cuCtxSetCurrent(null);
-					driver.cuCtxDestroyV2(context);
-				} catch (Throwable ignored) {
-					// Keep the original failure.
+			try {
+				if (!ok) {
+					CudaContext.destroyContextQuietly(cuda, ctx);
+					synchronized (INIT) {
+						clearContextState();
+					}
+				} else if (cuda != null) {
+					try {
+						cuda.cuCtxSetCurrent(null);
+					} catch (Throwable ignored) {
+						// Best-effort context detach.
+					}
 				}
-				synchronized (INIT) {
-					context = null;
-					tried = false;
-					ready = false;
-				}
-			} else {
-				driver.cuCtxSetCurrent(null);
+			} finally {
+				GPU.unlock();
 			}
-			GPU.unlock();
 		}
+	}
+
+	static int computeSteps(double lengthSeconds, int sampleRate) {
+		if (sampleRate <= 0) {
+			throw new IllegalArgumentException("sampleRate must be positive");
+		}
+		if (!Double.isFinite(lengthSeconds) || lengthSeconds < 0.0) {
+			throw new IllegalArgumentException(
+				"lengthSeconds must be finite and non-negative");
+		}
+		double frames = lengthSeconds * (double) sampleRate;
+		if (!Double.isFinite(frames) || frames > MAX_STEPS) {
+			throw new IllegalArgumentException("ARD render is too long");
+		}
+		long rounded = Math.round(frames);
+		if (rounded > MAX_STEPS) {
+			throw new IllegalArgumentException("ARD render is too long");
+		}
+		return (int) Math.max(1L, rounded);
+	}
+
+	private static void clearContextState() {
+		context = null;
+		stepFunction = null;
+		evalX = null;
+		evalY = null;
+		evalZ = null;
+		residual = null;
+		projectX = null;
+		projectY = null;
+		projectZ = null;
+		maxDynamicShared = 0;
+		driver = null;
+		tried = false;
+		ready = false;
 	}
 
 	private static boolean ensure() {
@@ -109,58 +147,85 @@ public final class ArdMultiBoxCudaSolver {
 			if (tried) {
 				return ready;
 			}
-			tried = true;
+			CudaContext.CudaDriver cuda = null;
+			Pointer created = null;
+			boolean success = false;
 			try {
 				if (!CudaContext.ensureInitialized()) {
 					return false;
 				}
-				driver = CudaContext.driver();
+				cuda = CudaContext.driver();
 				IntByReference device = new IntByReference();
-				CudaContext.check(driver.cuDeviceGet(device, 0),
+				CudaContext.check(cuda.cuDeviceGet(device, 0),
 					"cuDeviceGet(ard-mb)");
 				PointerByReference ctx = new PointerByReference();
-				CudaContext.check(driver.cuCtxCreateV2(ctx, 0,
+				CudaContext.check(cuda.cuCtxCreateV2(ctx, 0,
 					device.getValue()), "cuCtxCreate(ard-mb)");
-				driver.cuCtxSetCurrent(ctx.getValue());
-				Pointer stepModule = loadModule("/assets/cinema/audio/ard_step.ptx",
-					"ard_step.ptx");
-				Pointer multiModule = loadModule(
+				created = ctx.getValue();
+				cuda.cuCtxSetCurrent(created);
+				Pointer stepModule = loadModule(cuda,
+					"/assets/cinema/audio/ard_step.ptx", "ard_step.ptx");
+				Pointer multiModule = loadModule(cuda,
 					"/assets/cinema/audio/ard_multibox.ptx",
 					"ard_multibox.ptx");
-				stepFunction = function(stepModule, "ardStep");
-				evalX = function(multiModule, "eval6");
-				evalY = function(multiModule, "eval6Y");
-				evalZ = function(multiModule, "eval6Z");
-				residual = function(multiModule, "residual");
-				projectX = function(multiModule, "project");
-				projectY = function(multiModule, "projectY");
-				projectZ = function(multiModule, "projectZ");
+				Pointer stepFn = function(cuda, stepModule, "ardStep");
+				Pointer evalXFn = function(cuda, multiModule, "eval6");
+				Pointer evalYFn = function(cuda, multiModule, "eval6Y");
+				Pointer evalZFn = function(cuda, multiModule, "eval6Z");
+				Pointer residualFn = function(cuda, multiModule, "residual");
+				Pointer projectXFn = function(cuda, multiModule, "project");
+				Pointer projectYFn = function(cuda, multiModule, "projectY");
+				Pointer projectZFn = function(cuda, multiModule, "projectZ");
 				IntByReference maxShared = new IntByReference(0);
-				driver.cuDeviceGetAttribute(maxShared, 97,
+				cuda.cuDeviceGetAttribute(maxShared, 97,
 					device.getValue());
 				int shared = Math.min(MAX_DYNAMIC_SHARED,
 					Math.max(0, maxShared.getValue()));
-				Pointer[] functions = {evalX, evalY, evalZ, projectX,
-					projectY, projectZ};
-				for (Pointer function : functions) {
-					CudaContext.check(driver.cuFuncSetAttribute(function,
+				Pointer[] functions = {evalXFn, evalYFn, evalZFn,
+					projectXFn, projectYFn, projectZFn};
+				for (Pointer fn : functions) {
+					CudaContext.check(cuda.cuFuncSetAttribute(fn,
 						ATTR_MAX_DYNAMIC_SHARED, shared),
 						"cuFuncSetAttribute(ard-mb)");
 				}
+				driver = cuda;
+				stepFunction = stepFn;
+				evalX = evalXFn;
+				evalY = evalYFn;
+				evalZ = evalZFn;
+				residual = residualFn;
+				projectX = projectXFn;
+				projectY = projectYFn;
+				projectZ = projectZFn;
 				maxDynamicShared = shared;
+				context = created;
+				ready = true;
+				tried = true;
 				CinemaLog.info(CinemaLog.AUDIO,
 					"CUDA multi-box ARD dynamic shared: {} bytes", shared);
-				context = ctx.getValue();
-				driver.cuCtxSetCurrent(null);
-				ready = true;
 				CinemaLog.info(CinemaLog.AUDIO,
 					"CUDA multi-box ARD context ready");
+				success = true;
+				return true;
 			} catch (Throwable t) {
-				ready = false;
+				clearContextState();
+				driver = null;
 				CinemaLog.warn(CinemaLog.AUDIO,
 					"CUDA multi-box ARD unavailable: {}", t.toString());
+				return false;
+			} finally {
+				if (created != null) {
+					if (success) {
+						try {
+							cuda.cuCtxSetCurrent(null);
+						} catch (Throwable ignored) {
+							// The context stays usable; render sets it.
+						}
+					} else {
+						CudaContext.destroyContextQuietly(cuda, created);
+					}
+				}
 			}
-			return ready;
 		}
 	}
 
@@ -174,11 +239,12 @@ public final class ArdMultiBoxCudaSolver {
 			(int) Math.ceil(12.0 * tau * sampleRate));
 		List<GpuBox> boxes = new ArrayList<>(models.size());
 		List<GpuInterface> interfaces = new ArrayList<>();
-		long out = alloc(steps * 4L);
-		long dummy = alloc(4L);
+		DeviceScope scope = new DeviceScope();
 		try {
-			zero(out, steps * 4L);
-			zero(dummy, 4L);
+			long out = scope.alloc(steps * 4L);
+			long dummy = scope.alloc(4L);
+			scope.zero(out, steps * 4L);
+			scope.zero(dummy, 4L);
 			for (int i = 0; i < models.size(); i++) {
 				boxes.add(uploadBox(plan, plan.boxes().get(i), models.get(i)));
 			}
@@ -222,8 +288,7 @@ public final class ArdMultiBoxCudaSolver {
 			for (GpuInterface face : interfaces) {
 				face.free();
 			}
-			driver.cuMemFreeV2(out);
-			driver.cuMemFreeV2(dummy);
+			scope.close();
 		}
 	}
 
@@ -306,21 +371,27 @@ public final class ArdMultiBoxCudaSolver {
 		long pSA = face.axis() == ArdBoxPlan.Axis.Z ? lo.py : lo.pz;
 		long pRB = face.axis() == ArdBoxPlan.Axis.X ? hi.py : hi.px;
 		long pSB = face.axis() == ArdBoxPlan.Axis.Z ? hi.py : hi.pz;
-		return new GpuInterface(face.axis(), lo, hi,
-			loR, loS, hiR, hiS, nr, ns, plan.dxMeters(),
-			lo.last(face.axis()), hi.first(face.axis()),
-			pRA, pSA, pRB, pSB,
-			alloc(a6Size * 4L), alloc(a6Size * 4L),
-			alloc(f3Size * 4L), alloc(f3Size * 4L),
-			evalSharedA, evalSharedB, projSharedA, projSharedB,
-			face.axis() == ArdBoxPlan.Axis.X ? evalX
-				: face.axis() == ArdBoxPlan.Axis.Y ? evalY : evalZ,
-			face.axis() == ArdBoxPlan.Axis.X ? evalX
-				: face.axis() == ArdBoxPlan.Axis.Y ? evalY : evalZ,
-			face.axis() == ArdBoxPlan.Axis.X ? projectX
-				: face.axis() == ArdBoxPlan.Axis.Y ? projectY : projectZ,
-			face.axis() == ArdBoxPlan.Axis.X ? projectX
-				: face.axis() == ArdBoxPlan.Axis.Y ? projectY : projectZ);
+		Pointer eval = face.axis() == ArdBoxPlan.Axis.X ? evalX
+			: face.axis() == ArdBoxPlan.Axis.Y ? evalY : evalZ;
+		Pointer project = face.axis() == ArdBoxPlan.Axis.X ? projectX
+			: face.axis() == ArdBoxPlan.Axis.Y ? projectY : projectZ;
+		DeviceScope scope = new DeviceScope();
+		try {
+			long a6 = scope.alloc(a6Size * 4L);
+			long b6 = scope.alloc(a6Size * 4L);
+			long fa3 = scope.alloc(f3Size * 4L);
+			long fb3 = scope.alloc(f3Size * 4L);
+			GpuInterface result = new GpuInterface(face.axis(), lo, hi,
+				loR, loS, hiR, hiS, nr, ns, plan.dxMeters(),
+				lo.last(face.axis()), hi.first(face.axis()),
+				pRA, pSA, pRB, pSB, a6, b6, fa3, fb3,
+				evalSharedA, evalSharedB, projSharedA, projSharedB,
+				eval, eval, project, project);
+			scope.commit();
+			return result;
+		} finally {
+			scope.close();
+		}
 	}
 
 	private static int[] tangential(GpuBox box, ArdBoxPlan.Axis axis) {
@@ -374,16 +445,36 @@ public final class ArdMultiBoxCudaSolver {
 		float[] pyLast = basisLast(model.ny(), model.ny() * plan.dxMeters());
 		float[] pzFirst = basis(model.nz(), model.nz() * plan.dxMeters(), true);
 		float[] pzLast = basisLast(model.nz(), model.nz() * plan.dxMeters());
-		GpuBox result = new GpuBox(box, model,
-			alloc(model.modes() * 4L), alloc(model.modes() * 4L),
-			upload(model.a()), upload(model.b()), upload(model.d()),
-			upload(model.e()), upload(model.forceP()), upload(model.forceV()),
-			upload(model.psiR()), upload(px), upload(py), upload(pz),
-			upload(pxFirst), upload(pxLast), upload(pyFirst), upload(pyLast),
-			upload(pzFirst), upload(pzLast));
-		zero(result.p, model.modes() * 4L);
-		zero(result.v, model.modes() * 4L);
-		return result;
+		DeviceScope scope = new DeviceScope();
+		try {
+			long p = scope.alloc(model.modes() * 4L);
+			long v = scope.alloc(model.modes() * 4L);
+			long a = scope.upload(model.a());
+			long b = scope.upload(model.b());
+			long d = scope.upload(model.d());
+			long e = scope.upload(model.e());
+			long fp = scope.upload(model.forceP());
+			long fv = scope.upload(model.forceV());
+			long psi = scope.upload(model.psiR());
+			long pxDev = scope.upload(px);
+			long pyDev = scope.upload(py);
+			long pzDev = scope.upload(pz);
+			long pxFirstPtr = scope.upload(pxFirst);
+			long pxLastPtr = scope.upload(pxLast);
+			long pyFirstPtr = scope.upload(pyFirst);
+			long pyLastPtr = scope.upload(pyLast);
+			long pzFirstPtr = scope.upload(pzFirst);
+			long pzLastPtr = scope.upload(pzLast);
+			scope.zero(p, model.modes() * 4L);
+			scope.zero(v, model.modes() * 4L);
+			GpuBox result = new GpuBox(box, model, p, v, a, b, d, e,
+				fp, fv, psi, pxDev, pyDev, pzDev, pxFirstPtr, pxLastPtr,
+				pyFirstPtr, pyLastPtr, pzFirstPtr, pzLastPtr);
+			scope.commit();
+			return result;
+		} finally {
+			scope.close();
+		}
 	}
 
 	/** Full physical-grid DCT basis using grid-normalised rows. */
@@ -414,7 +505,8 @@ public final class ArdMultiBoxCudaSolver {
 		return values;
 	}
 
-	private static Pointer loadModule(String resource, String label)
+	private static Pointer loadModule(CudaContext.CudaDriver cuda,
+									   String resource, String label)
 		throws IOException {
 		byte[] bytes;
 		try (InputStream input = ArdMultiBoxCudaSolver.class
@@ -428,17 +520,59 @@ public final class ArdMultiBoxCudaSolver {
 			ptx.write(0, bytes, 0, bytes.length);
 			ptx.setByte(bytes.length, (byte) 0);
 			PointerByReference module = new PointerByReference();
-			CudaContext.check(driver.cuModuleLoadData(module, ptx),
+			CudaContext.check(cuda.cuModuleLoadData(module, ptx),
 				"cuModuleLoadData(" + label + ")");
 			return module.getValue();
 		}
 	}
 
-	private static Pointer function(Pointer module, String name) {
+	private static Pointer function(CudaContext.CudaDriver cuda,
+									Pointer module, String name) {
 		PointerByReference fn = new PointerByReference();
-		CudaContext.check(driver.cuModuleGetFunction(fn, module, name),
+		CudaContext.check(cuda.cuModuleGetFunction(fn, module, name),
 			"cuModuleGetFunction(" + name + ")");
 		return fn.getValue();
+	}
+
+	private static final class DeviceScope implements AutoCloseable {
+		private final List<Long> pointers = new ArrayList<>();
+		private boolean committed;
+
+		private long alloc(long bytes) {
+			long pointer = ArdMultiBoxCudaSolver.alloc(bytes);
+			pointers.add(pointer);
+			return pointer;
+		}
+
+		private long upload(float[] values) {
+			long device = alloc(values.length * 4L);
+			try (Memory host = new Memory(values.length * 4L)) {
+				host.write(0, values, 0, values.length);
+				CudaContext.check(driver.cuMemcpyHtoDV2(device, host,
+					values.length * 4L), "cuMemcpyHtoD(ard-mb)");
+			}
+			return device;
+		}
+
+		private void zero(long device, long bytes) {
+			ArdMultiBoxCudaSolver.zero(device, bytes);
+		}
+
+		private void commit() {
+			committed = true;
+		}
+
+		@Override
+		public void close() {
+			if (committed) {
+				return;
+			}
+			committed = true;
+			for (long pointer : pointers) {
+				CudaContext.freeQuietly(driver, pointer);
+			}
+			pointers.clear();
+		}
 	}
 
 	private static void launch(Pointer fn, int grid, int block, int shared,
@@ -479,14 +613,8 @@ public final class ArdMultiBoxCudaSolver {
 		return pointer.getValue();
 	}
 
-	private static long upload(float[] values) {
-		long device = alloc(values.length * 4L);
-		try (Memory host = new Memory(values.length * 4L)) {
-			host.write(0, values, 0, values.length);
-			CudaContext.check(driver.cuMemcpyHtoDV2(device, host,
-				values.length * 4L), "cuMemcpyHtoD(ard-mb)");
-		}
-		return device;
+	private static void free(long pointer) {
+		CudaContext.freeQuietly(driver, pointer);
 	}
 
 	private static void zero(long device, long bytes) {
@@ -566,7 +694,7 @@ public final class ArdMultiBoxCudaSolver {
 			for (long pointer : new long[]{p, v, a, b, d, e, fp, fv, psi,
 				px, py, pz, pxFirst, pxLast, pyFirst, pyLast, pzFirst,
 				pzLast}) {
-				driver.cuMemFreeV2(pointer);
+				ArdMultiBoxCudaSolver.free(pointer);
 			}
 		}
 	}
@@ -603,7 +731,7 @@ public final class ArdMultiBoxCudaSolver {
 
 		private void free() {
 			for (long pointer : new long[]{a6, b6, fa3, fb3}) {
-				driver.cuMemFreeV2(pointer);
+				ArdMultiBoxCudaSolver.free(pointer);
 			}
 		}
 

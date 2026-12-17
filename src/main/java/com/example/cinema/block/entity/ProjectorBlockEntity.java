@@ -1,9 +1,10 @@
 package com.example.cinema.block.entity;
 
-import com.example.cinema.block.ProjectorBlock;
 import com.example.cinema.Cinema;
 import com.example.cinema.CinemaLog;
+import com.example.cinema.block.ProjectorBlock;
 import com.example.cinema.util.CinemaNames;
+import com.example.cinema.util.CinemaValidation;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -424,6 +425,6 @@ public class ProjectorBlockEntity extends BlockEntity {
 	}
 
 	private static double clamp(double value, double min, double max) {
-		return Math.max(min, Math.min(max, value));
+		return CinemaValidation.clampToRange(value, min, max);
 	}
 }

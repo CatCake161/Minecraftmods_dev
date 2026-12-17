@@ -10,21 +10,25 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * exactly once after it has been uploaded or dropped.
  */
 public final class VideoFrame {
-	private final ByteBuffer rgba;
+	private final FrameBufferPool.Lease lease;
 	private final int width;
 	private final int height;
 	private final double ptsSeconds;
 	private final AtomicBoolean released = new AtomicBoolean();
 
-	public VideoFrame(ByteBuffer rgba, int width, int height, double ptsSeconds) {
-		this.rgba = rgba;
+	VideoFrame(FrameBufferPool.Lease lease, int width, int height,
+			   double ptsSeconds) {
+		if (lease == null) {
+			throw new IllegalArgumentException("lease must not be null");
+		}
+		this.lease = lease;
 		this.width = width;
 		this.height = height;
 		this.ptsSeconds = ptsSeconds;
 	}
 
 	public ByteBuffer rgba() {
-		return rgba;
+		return lease.buffer();
 	}
 
 	public int width() {
@@ -41,7 +45,7 @@ public final class VideoFrame {
 
 	public void release() {
 		if (released.compareAndSet(false, true)) {
-			FrameBufferPool.release(rgba);
+			lease.release();
 		}
 	}
 }

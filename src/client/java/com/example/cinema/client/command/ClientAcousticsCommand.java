@@ -22,13 +22,15 @@ import com.example.cinema.client.media.audio.acoustics.propagation.AirAbsorption
 import com.example.cinema.client.media.audio.acoustics.propagation.OcclusionResult;
 import com.example.cinema.client.media.audio.acoustics.propagation.OcclusionScanner;
 import com.example.cinema.client.media.audio.acoustics.room.AcousticMaterial;
-import com.example.cinema.client.media.audio.acoustics.room.AcousticRoom;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneAnalysis;
 import com.example.cinema.client.media.audio.acoustics.room.AcousticSurface;
 import com.example.cinema.client.media.audio.acoustics.room.AxisAbsorption;
 import com.example.cinema.client.media.audio.acoustics.room.RoomFill;
 import com.example.cinema.client.media.audio.acoustics.scene.AcousticScene;
 import com.example.cinema.client.media.audio.acoustics.scene.AcousticSpeaker;
-import com.example.cinema.client.media.audio.acoustics.scene.RoomAcousticSnapshot;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneTruth;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneTruth;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneTruthBuilder;
 import com.example.cinema.client.media.audio.dsp.MinimumPhaseFir;
 import com.example.cinema.client.media.AvReceiverPlaybackManager;
 import com.example.cinema.client.media.audio.debug.SourceDebugPoint;
@@ -99,7 +101,54 @@ public final class ClientAcousticsCommand {
 				.then(ClientCommandManager.literal("toggle")
 					.executes(context -> setSourceDebug(context.getSource(), null))))
 			.then(ClientCommandManager.literal("reloadmaterials")
-				.executes(context -> reloadMaterials(context.getSource()))));
+				.executes(context -> reloadMaterials(context.getSource())))
+			.then(ClientCommandManager.literal("truth")
+				.executes(context -> dumpTruth(context.getSource(),
+					AcousticSceneTruthBuilder.DEFAULT_MARGIN))
+				.then(ClientCommandManager.argument("margin",
+						IntegerArgumentType.integer(0,
+							AcousticSceneTruthBuilder.MAX_MARGIN))
+					.executes(context -> dumpTruth(context.getSource(),
+						IntegerArgumentType.getInteger(context, "margin"))))));
+	}
+
+	/** Diagnostic-only: canonical voxel truth dump. */
+	private static int dumpTruth(FabricClientCommandSource source,
+								  int margin) {
+		Minecraft client = Minecraft.getInstance();
+		if (client == null || client.level == null || client.player == null) {
+			source.sendError(Component.literal("acoustics: no client world/player"));
+			return 0;
+		}
+		AcousticSceneTruth snapshot = AcousticScene.refresh(client);
+		if (snapshot == null) {
+			source.sendError(Component.literal("acoustics: no acoustic truth"));
+			return 0;
+		}
+		try {
+			AcousticSceneTruth truth = AcousticSceneTruthBuilder.fromWorld(
+				client.level, snapshot.listener(), snapshot.speakers(), margin,
+				snapshot.version());
+			source.sendFeedback(Component.literal(
+				"acoustics truth: margin=" + margin + " (canonical scene)"));
+			for (String line : truth.summaryLines()) {
+				source.sendFeedback(Component.literal("truth: " + line));
+			}
+			AcousticSceneAnalysis room = truth.analysis();
+			RoomFill fill = room.fill();
+			String fillState = fill == null ? "none"
+				: fill.complete() ? "complete" : "incomplete";
+			source.sendFeedback(Component.literal(String.format(Locale.ROOT,
+				"truth analysis: valid=%s fallback=%s box=%s acoustic=%s fill=%s",
+				room.valid(), room.fallbackReason().isBlank()
+					? "-" : room.fallbackReason(), room.sizeLabel(),
+				room.acousticSizeLabel(), fillState)));
+			return 1;
+		} catch (RuntimeException e) {
+			source.sendError(Component.literal(
+				"acoustics: truth build failed: " + e.getMessage()));
+			return 0;
+		}
 	}
 
 	/**
@@ -179,7 +228,7 @@ public final class ClientAcousticsCommand {
 			? String.format(Locale.ROOT, "%.2f", value) : "inf";
 	}
 
-	private static int dump(FabricClientCommandSource source, RoomAcousticSnapshot snapshot) {
+	private static int dump(FabricClientCommandSource source, AcousticSceneTruth snapshot) {
 		if (snapshot == null) {
 			source.sendError(Component.literal("acoustics: no client world/player"));
 			return 0;
@@ -196,7 +245,7 @@ public final class ClientAcousticsCommand {
 			: String.format(Locale.ROOT,
 				"acoustics: openal sourceLimit=%d budget=%d",
 				openAlLimit, CinemaAudioEngine.MAX_SOURCES)));
-		AcousticRoom room = snapshot.room();
+		AcousticSceneAnalysis room = snapshot.analysis();
 		ReflectionDelayLimit delayLimit = ReflectionDelayBudget.forRoom(room,
 			CinemaAudioEngine.maxReflectionDelaySeconds(),
 			CinemaAudioEngine.historySafeDelaySeconds());
@@ -421,7 +470,7 @@ public final class ClientAcousticsCommand {
 	 * touch the audio engine.
 	 */
 	private static int dumpPaths(FabricClientCommandSource source, int maxOrder) {
-		RoomAcousticSnapshot snapshot = AcousticScene.refresh(Minecraft.getInstance());
+		AcousticSceneTruth snapshot = AcousticScene.refresh(Minecraft.getInstance());
 		if (snapshot == null) {
 			source.sendError(Component.literal("acoustics: no client world/player"));
 			return 0;
@@ -431,7 +480,7 @@ public final class ClientAcousticsCommand {
 			source.sendError(Component.literal("acoustics: no client level"));
 			return 0;
 		}
-		AcousticRoom room = snapshot.room();
+		AcousticSceneAnalysis room = snapshot.analysis();
 		CinemaClientConfig config = CinemaClientConfig.get();
 		double lateMaxDelay =
 			CinemaAudioEngine.maxReflectionDelaySeconds();
@@ -509,7 +558,7 @@ public final class ClientAcousticsCommand {
 		return 1;
 	}
 
-	private static List<AcousticSpeaker> nearestSpeakers(RoomAcousticSnapshot snapshot) {
+	private static List<AcousticSpeaker> nearestSpeakers(AcousticSceneTruth snapshot) {
 		Map<SpeakerRole, AcousticSpeaker> nearest = new EnumMap<>(SpeakerRole.class);
 		Vec3 eye = snapshot.listener().eye();
 		for (AcousticSpeaker speaker : snapshot.speakers()) {
@@ -534,9 +583,9 @@ public final class ClientAcousticsCommand {
 								   double rt60Seconds) {
 	}
 
-	private static LateDiagnostics lateSettings(RoomAcousticSnapshot snapshot,
+	private static LateDiagnostics lateSettings(AcousticSceneTruth snapshot,
 												CinemaClientConfig config) {
-		AcousticRoom room = snapshot.room();
+		AcousticSceneAnalysis room = snapshot.analysis();
 		List<LateReflectionTarget.Source> sources = new ArrayList<>();
 		for (AcousticSpeaker speaker : snapshot.speakers()) {
 			if (speaker.role() == SpeakerRole.NONE) {

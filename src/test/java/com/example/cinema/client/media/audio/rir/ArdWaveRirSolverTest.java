@@ -1,12 +1,10 @@
 package com.example.cinema.client.media.audio.rir;
 
 import com.example.cinema.client.media.audio.AcousticScale;
+import com.example.cinema.client.media.audio.acoustics.room.AcousticMaterial;
 import com.example.cinema.client.media.audio.acoustics.room.AcousticMaterials;
-import com.example.cinema.client.media.audio.acoustics.room.AcousticRoom;
-import com.example.cinema.client.media.audio.acoustics.room.AcousticSurface;
-import com.example.cinema.client.media.audio.acoustics.room.AxisAbsorption;
-import com.example.cinema.client.media.audio.acoustics.scene.AcousticListener;
-import com.example.cinema.client.media.audio.acoustics.scene.RoomAcousticSnapshot;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneTruth;
+import com.example.cinema.client.media.audio.acoustics.truth.SyntheticSceneTruth;
 import com.example.cinema.client.media.audio.dsp.ArdCudaSolver;
 import com.example.cinema.client.media.audio.dsp.Biquad;
 import com.google.gson.JsonElement;
@@ -18,7 +16,6 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,15 +28,8 @@ class ArdWaveRirSolverTest {
 	void solvesFiniteDecayingRir() {
 		AcousticScale.setMetersPerBlock(1.0);
 		try {
-			AcousticRoom room = new AcousticRoom(true, "", Vec3.ZERO,
-				new Vec3(6.0, 3.0, 4.0), 72.0, 108.0,
-				0.1, 0.2, 0.3, 0.8, 0.4, 0.3,
-				AxisAbsorption.EMPTY, AxisAbsorption.EMPTY,
-				AxisAbsorption.EMPTY, List.of(), null);
-			RoomAcousticSnapshot scene = new RoomAcousticSnapshot(1L, 0L,
-				room, new AcousticListener(new Vec3(4.0, 1.9, 2.6),
-				new Vec3(0.0, 0.0, -1.0), new Vec3(0.0, 1.0, 0.0)),
-				List.of());
+			AcousticSceneTruth scene = SyntheticSceneTruth.airBox(6, 3, 4,
+				Vec3.ZERO, new Vec3(4.0, 1.9, 2.6), 1L, 0L);
 			RirRequest request = new RirRequest(null, scene, 500.0, 0.2,
 				8_000, 7L, 9L, new RirOptions(RirOptions.ENGINE_ARD, 0,
 				false));
@@ -90,15 +80,8 @@ class ArdWaveRirSolverTest {
 	void solveAllRendersOneRirPerSource() {
 		AcousticScale.setMetersPerBlock(1.0);
 		try {
-			AcousticRoom room = new AcousticRoom(true, "", Vec3.ZERO,
-				new Vec3(6.0, 3.0, 4.0), 72.0, 108.0,
-				0.1, 0.2, 0.3, 0.8, 0.4, 0.3,
-				AxisAbsorption.EMPTY, AxisAbsorption.EMPTY,
-				AxisAbsorption.EMPTY, List.of(), null);
-			RoomAcousticSnapshot scene = new RoomAcousticSnapshot(1L, 0L,
-				room, new AcousticListener(new Vec3(4.0, 1.9, 2.6),
-				new Vec3(0.0, 0.0, -1.0), new Vec3(0.0, 1.0, 0.0)),
-				List.of());
+			AcousticSceneTruth scene = SyntheticSceneTruth.airBox(6, 3, 4,
+				Vec3.ZERO, new Vec3(4.0, 1.9, 2.6), 1L, 0L);
 			RirRequest request = new RirRequest(null, scene, 500.0, 0.1,
 				8_000, 1L, 1L, new RirOptions(RirOptions.ENGINE_ARD, 0,
 				false));
@@ -126,15 +109,8 @@ class ArdWaveRirSolverTest {
 			ArdCudaSolver.available(), "CUDA ARD unavailable");
 		AcousticScale.setMetersPerBlock(0.75);
 		try {
-			AcousticRoom room = new AcousticRoom(true, "", Vec3.ZERO,
-				new Vec3(16.0, 7.0, 9.0), 1008.0, 400.0,
-				0.1, 0.2, 0.3, 0.85, 0.4, 0.3,
-				AxisAbsorption.EMPTY, AxisAbsorption.EMPTY,
-				AxisAbsorption.EMPTY, List.of(), null);
-			RoomAcousticSnapshot scene = new RoomAcousticSnapshot(1L, 0L,
-				room, new AcousticListener(new Vec3(8.5, 2.4, 4.5),
-				new Vec3(0.0, 0.0, -1.0), new Vec3(0.0, 1.0, 0.0)),
-				List.of());
+			AcousticSceneTruth scene = SyntheticSceneTruth.airBox(16, 7, 9,
+				Vec3.ZERO, new Vec3(8.5, 2.4, 4.5), 1L, 0L);
 			RirRequest request = new RirRequest(null, scene,
 				ArdWaveRirSolver.DEFAULT_FC_HZ, 5.0,
 				48_000, 1L, 1L, new RirOptions(RirOptions.ENGINE_ARD, 0,
@@ -174,28 +150,9 @@ class ArdWaveRirSolverTest {
 	void solvesWithPerSurfaceImpedance() {
 		AcousticScale.setMetersPerBlock(1.0);
 		try {
-			List<AcousticSurface> surfaces = new ArrayList<>(6);
-			surfaces.add(impedanceSurface(AcousticSurface.Axis.X, 0.0, 1.0,
-				6.0, 4.0));
-			surfaces.add(impedanceSurface(AcousticSurface.Axis.X, 6.0, -1.0,
-				3.0, 4.0));
-			surfaces.add(impedanceSurface(AcousticSurface.Axis.Y, 0.0, 1.0,
-				6.0, 4.0));
-			surfaces.add(impedanceSurface(AcousticSurface.Axis.Y, 3.0, -1.0,
-				6.0, 4.0));
-			surfaces.add(impedanceSurface(AcousticSurface.Axis.Z, 0.0, 1.0,
-				6.0, 3.0));
-			surfaces.add(impedanceSurface(AcousticSurface.Axis.Z, 4.0, -1.0,
-				6.0, 3.0));
-			AcousticRoom room = new AcousticRoom(true, "", Vec3.ZERO,
-				new Vec3(6.0, 3.0, 4.0), 72.0, 108.0,
-				0.1, 0.2, 0.3, 0.425, 0.4, 0.3,
-				AxisAbsorption.EMPTY, AxisAbsorption.EMPTY,
-				AxisAbsorption.EMPTY, List.copyOf(surfaces), null);
-			RoomAcousticSnapshot scene = new RoomAcousticSnapshot(1L, 0L,
-				room, new AcousticListener(new Vec3(4.0, 1.9, 2.6),
-				new Vec3(0.0, 0.0, -1.0), new Vec3(0.0, 1.0, 0.0)),
-				List.of());
+			AcousticSceneTruth scene = SyntheticSceneTruth.shellBox(6, 3, 4,
+				Vec3.ZERO, new Vec3(4.0, 1.9, 2.6),
+				AcousticMaterials.get("concrete"), 1L, 0L);
 			RirRequest request = new RirRequest(null, scene, 500.0, 0.2,
 				8_000, 1L, 1L, new RirOptions(RirOptions.ENGINE_ARD, 0,
 				false));
@@ -210,15 +167,6 @@ class ArdWaveRirSolverTest {
 				AcousticScale.DEFAULT_METERS_PER_BLOCK);
 		}
 	}
-
-	private static AcousticSurface impedanceSurface(
-			AcousticSurface.Axis axis, double coordinate, double normal,
-			double u, double v) {
-		return new AcousticSurface(axis, coordinate, normal, 0.0, u, 0.0, v,
-			AcousticMaterials.get("concrete"), 1,
-			Map.of("concrete", 1.0));
-	}
-
 
 	@Test
 	void h5ImpedanceExtendsLowFrequencyDecay() throws Exception {
@@ -257,44 +205,32 @@ class ArdWaveRirSolverTest {
 		}
 	}
 
-	private static AcousticRoom impedanceRoom(
+	private static AcousticSceneTruth impedanceRoom(
 		Map<String, Map<String, Double>> walls) {
-		List<AcousticSurface> surfaces = new ArrayList<>(6);
-		if (!walls.isEmpty()) {
-			surfaces.add(impedanceSurface(AcousticSurface.Axis.X, 0.0, 1.0,
-				5.25, 6.75, walls.get("-x")));
-			surfaces.add(impedanceSurface(AcousticSurface.Axis.X, 12.0, -1.0,
-				5.25, 6.75, walls.get("+x")));
-			surfaces.add(impedanceSurface(AcousticSurface.Axis.Y, 0.0, 1.0,
-				12.0, 6.75, walls.get("-y")));
-			surfaces.add(impedanceSurface(AcousticSurface.Axis.Y, 5.25, -1.0,
-				12.0, 6.75, walls.get("+y")));
-			surfaces.add(impedanceSurface(AcousticSurface.Axis.Z, 0.0, 1.0,
-				12.0, 5.25, walls.get("-z")));
-			surfaces.add(impedanceSurface(AcousticSurface.Axis.Z, 6.75, -1.0,
-				12.0, 5.25, walls.get("+z")));
+		Vec3 eye = new Vec3(6.375, 1.8, 3.375);
+		if (walls.isEmpty()) {
+			// Match the old explicit 0.425 s low-band RT60 on a non-impedance
+			// material so the solver uses its uniform damping fallback.
+			double alpha = 1.0 - Math.exp(-0.161 * 150.0
+				/ (190.0 * 0.425));
+			AcousticMaterial uniform = new AcousticMaterial("uniform-h5",
+				alpha, alpha, alpha, 0.0);
+			return SyntheticSceneTruth.shellBox(12, 5, 7, Vec3.ZERO, eye,
+				uniform, 1L, 0L);
 		}
-		return new AcousticRoom(true, "", Vec3.ZERO,
-			new Vec3(12.0, 5.25, 6.75), 12.0 * 5.25 * 6.75,
-			2.0 * (12.0 * 5.25 + 12.0 * 6.75 + 5.25 * 6.75),
-			0.0, 0.0, 0.0, 0.425, 0.4, 0.3,
-			AxisAbsorption.EMPTY, AxisAbsorption.EMPTY,
-			AxisAbsorption.EMPTY, List.copyOf(surfaces), null);
+		Map<Integer, Map<String, Double>> byWall = new LinkedHashMap<>();
+		String[] labels = {"-x", "+x", "-y", "+y", "-z", "+z"};
+		for (int wall = 0; wall < labels.length; wall++) {
+			Map<String, Double> fractions = walls.get(labels[wall]);
+			if (fractions != null) {
+				byWall.put(wall, fractions);
+			}
+		}
+		return SyntheticSceneTruth.shellBox(12, 5, 7, Vec3.ZERO, eye,
+			byWall, 1L, 0L);
 	}
 
-	private static AcousticSurface impedanceSurface(
-			AcousticSurface.Axis axis, double coordinate, double normal,
-			double u, double v, Map<String, Double> fractions) {
-		return new AcousticSurface(axis, coordinate, normal, 0.0, u, 0.0, v,
-			AcousticMaterials.get("concrete"), 1,
-			fractions == null ? Map.of() : fractions);
-	}
-
-	private static float[] renderArd(AcousticRoom room) {
-		RoomAcousticSnapshot scene = new RoomAcousticSnapshot(1L, 0L,
-			room, new AcousticListener(new Vec3(6.375, 1.8, 3.375),
-			new Vec3(0.0, 0.0, -1.0), new Vec3(0.0, 1.0, 0.0)),
-			List.of());
+	private static float[] renderArd(AcousticSceneTruth scene) {
 		RirRequest request = new RirRequest(null, scene, 250.0, 3.0,
 			4_000, 1L, 1L, new RirOptions(RirOptions.ENGINE_ARD, 0, false));
 		return new ArdWaveRirSolver(new Vec3(11.3325, 1.7325, 0.54375))

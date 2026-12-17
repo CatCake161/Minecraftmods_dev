@@ -66,8 +66,8 @@ class CudaSpecularSolverTest {
 				List.of(MATERIAL),
 				List.of(new CudaSpecularSolver.Speaker(2.0f, 1.5f, 3.0f, 0,
 					1.0f)), 1L), "room must upload");
-			assertEquals(186, solver.catalogSize(),
-				"6 planes should enumerate 6 + 30 + 150 sequences");
+			assertEquals(180, solver.catalogSize(),
+				"6 planes should enumerate 30 + 150 sequences");
 			assertNull(solver.truncationWarning());
 
 			Point3 source = new Point3(2.0, 1.5, 3.0);

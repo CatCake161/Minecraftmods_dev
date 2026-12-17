@@ -41,6 +41,7 @@ public final class AvReceiverPlaybackManager {
 	}
 
 	public static void tick(Minecraft client) {
+		CinemaPlayer.tickCleanup();
 		if (client.level == null || client.player == null) {
 			closeAll();
 			lastLevel = null;

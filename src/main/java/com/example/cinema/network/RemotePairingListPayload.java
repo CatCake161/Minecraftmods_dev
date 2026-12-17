@@ -2,6 +2,7 @@ package com.example.cinema.network;
 
 import com.example.cinema.Cinema;
 import com.example.cinema.item.RemoteBinding;
+import com.example.cinema.util.CinemaValidation;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
@@ -27,7 +28,7 @@ public record RemotePairingListPayload(BlockPos anchorPos, RemoteBinding.Kind an
 			public RemotePairingListPayload decode(RegistryFriendlyByteBuf buffer) {
 				BlockPos anchor = buffer.readBlockPos();
 				RemoteBinding.Kind anchorKind = RemoteBinding.Kind.byId(buffer.readUtf(16));
-				int count = Math.min(buffer.readVarInt(), MAX_ENTRIES);
+				int count = CinemaValidation.boundedCount(buffer.readVarInt(), MAX_ENTRIES);
 				List<Entry> entries = new ArrayList<>(count);
 				for (int i = 0; i < count; i++) {
 					TargetKind kind = TargetKind.byOrdinal(buffer.readVarInt());
@@ -46,7 +47,7 @@ public record RemotePairingListPayload(BlockPos anchorPos, RemoteBinding.Kind an
 				buffer.writeBlockPos(payload.anchorPos());
 				buffer.writeUtf(payload.anchorKind().id(), 16);
 				List<Entry> entries = payload.entries();
-				int count = Math.min(entries.size(), MAX_ENTRIES);
+				int count = CinemaValidation.boundedCount(entries.size(), MAX_ENTRIES);
 				buffer.writeVarInt(count);
 				for (int i = 0; i < count; i++) {
 					Entry entry = entries.get(i);

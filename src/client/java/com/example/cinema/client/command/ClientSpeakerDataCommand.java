@@ -17,7 +17,7 @@ import net.minecraft.network.chat.Component;
 
 import java.util.Locale;
 
-/** Client-only commands for the speaker data spike. */
+/** Client-only commands for speaker data profiles. */
 public final class ClientSpeakerDataCommand {
 	private ClientSpeakerDataCommand() {
 	}

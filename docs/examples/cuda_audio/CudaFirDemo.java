@@ -12,7 +12,8 @@ import com.sun.jna.ptr.PointerByReference;
  *
  * <p>Compiles a CUDA kernel at runtime with NVRTC (no CUDA Toolkit / nvcc
  * required at runtime), loads it with the CUDA driver API, runs 78 streams of
- * 4096-tap FIR convolution over 2048-frame blocks, and validates the result
+ * 4096-tap FIR convolution over 2048-frame blocks with the packaged kernel's
+ * 7-parameter old/new tap crossfade contract, and validates all streams
  * against a CPU reference.
  *
  * <p>Build: javac -cp jna.jar CudaFirDemo.java
@@ -23,6 +24,8 @@ public final class CudaFirDemo {
 	private static final int FRAMES = 2048;
 	private static final int TAPS = 4096;
 	private static final int BLOCK_THREADS = 256;
+	private static final int CROSSFADE_FRAMES = 1024;
+	private static final int[] FADE_PATTERN = {0, CROSSFADE_FRAMES, 257, 2, 1};
 
 	// CUDA Driver API. The _v2 entry points are the 64-bit-safe exports.
 	public interface CudaDriver extends Library {
@@ -93,7 +96,9 @@ public final class CudaFirDemo {
 		extern "C" __global__ void fir_conv(
 			const float* __restrict__ input,
 			const float* __restrict__ taps,
+			const float* __restrict__ oldTaps,
 			float* __restrict__ output,
+			const int* __restrict__ fade,
 			int frames,
 			int tapCount)
 		{
@@ -107,12 +112,23 @@ public final class CudaFirDemo {
 			const float* h = taps + (long)stream * tapCount;
 			float* y = output + (long)stream * frames;
 
-			float acc = 0.0f;
+			float cur = 0.0f;
 			#pragma unroll 4
 			for (int k = 0; k < tapCount; k++) {
-				acc = fmaf(x[n - k], h[k], acc);
+				cur = fmaf(x[n - k], h[k], cur);
 			}
-			y[n] = acc;
+			int remaining = fade[stream];
+			if (remaining >= 1 && n < remaining) {
+				const float* old = oldTaps + (long)stream * tapCount;
+				float oldAcc = 0.0f;
+				#pragma unroll 4
+				for (int k = 0; k < tapCount; k++) {
+					oldAcc = fmaf(x[n - k], old[k], oldAcc);
+				}
+				float oldWeight = (float)(remaining - 1 - n) / 1023.0f;
+				cur = fmaf(cur, 1.0f - oldWeight, oldAcc * oldWeight);
+			}
+			y[n] = cur;
 		}
 		""";
 
@@ -146,32 +162,52 @@ public final class CudaFirDemo {
 		long inputFloats = (long) STREAMS * inputLength;
 		long tapsFloats = (long) STREAMS * TAPS;
 		long outputFloats = (long) STREAMS * FRAMES;
+		long fadeBytes = (long) STREAMS * Integer.BYTES;
 
 		float[] input = new float[(int) inputFloats];
 		float[] taps = new float[(int) tapsFloats];
+		float[] oldTaps = new float[(int) tapsFloats];
+		int[] fade = new int[STREAMS];
 		float[] output = new float[(int) outputFloats];
-		fillInputs(input, taps);
+		fillInputs(input, taps, oldTaps, fade);
 
 		Memory hostInput = new Memory(inputFloats * Float.BYTES);
 		Memory hostTaps = new Memory(tapsFloats * Float.BYTES);
+		Memory hostOldTaps = new Memory(tapsFloats * Float.BYTES);
+		Memory hostFade = new Memory(fadeBytes);
 		Memory hostOutput = new Memory(outputFloats * Float.BYTES);
 		hostInput.write(0, input, 0, input.length);
 		hostTaps.write(0, taps, 0, taps.length);
+		hostOldTaps.write(0, oldTaps, 0, oldTaps.length);
+		hostFade.write(0, fade, 0, fade.length);
 
 		LongByReference dInput = new LongByReference();
 		LongByReference dTaps = new LongByReference();
+		LongByReference dOldTaps = new LongByReference();
 		LongByReference dOutput = new LongByReference();
-		check(cuda.cuMemAlloc_v2(dInput, inputFloats * Float.BYTES), "cuMemAlloc input");
-		check(cuda.cuMemAlloc_v2(dTaps, tapsFloats * Float.BYTES), "cuMemAlloc taps");
-		check(cuda.cuMemAlloc_v2(dOutput, outputFloats * Float.BYTES), "cuMemAlloc output");
+		LongByReference dFade = new LongByReference();
+		check(cuda.cuMemAlloc_v2(dInput, inputFloats * Float.BYTES),
+			"cuMemAlloc input");
+		check(cuda.cuMemAlloc_v2(dTaps, tapsFloats * Float.BYTES),
+			"cuMemAlloc taps");
+		check(cuda.cuMemAlloc_v2(dOldTaps, tapsFloats * Float.BYTES),
+			"cuMemAlloc oldTaps");
+		check(cuda.cuMemAlloc_v2(dOutput, outputFloats * Float.BYTES),
+			"cuMemAlloc output");
+		check(cuda.cuMemAlloc_v2(dFade, fadeBytes), "cuMemAlloc fade");
 
 		check(cuda.cuMemcpyHtoD_v2(dInput.getValue(), hostInput,
 			inputFloats * Float.BYTES), "cuMemcpyHtoD input");
 		check(cuda.cuMemcpyHtoD_v2(dTaps.getValue(), hostTaps,
 			tapsFloats * Float.BYTES), "cuMemcpyHtoD taps");
+		check(cuda.cuMemcpyHtoD_v2(dOldTaps.getValue(), hostOldTaps,
+			tapsFloats * Float.BYTES), "cuMemcpyHtoD oldTaps");
+		check(cuda.cuMemcpyHtoD_v2(dFade.getValue(), hostFade,
+			fadeBytes), "cuMemcpyHtoD fade");
 
 		Memory kernelParams = kernelParams(dInput.getValue(), dTaps.getValue(),
-			dOutput.getValue(), FRAMES, TAPS);
+			dOldTaps.getValue(), dOutput.getValue(), dFade.getValue(),
+			FRAMES, TAPS);
 		int gridY = (FRAMES + BLOCK_THREADS - 1) / BLOCK_THREADS;
 		Runnable launch = () -> check(cuda.cuLaunchKernel(function,
 			STREAMS, gridY, 1,
@@ -198,6 +234,10 @@ public final class CudaFirDemo {
 			inputFloats * Float.BYTES), "cuMemcpyHtoD input");
 		check(cuda.cuMemcpyHtoD_v2(dTaps.getValue(), hostTaps,
 			tapsFloats * Float.BYTES), "cuMemcpyHtoD taps");
+		check(cuda.cuMemcpyHtoD_v2(dOldTaps.getValue(), hostOldTaps,
+			tapsFloats * Float.BYTES), "cuMemcpyHtoD oldTaps");
+		check(cuda.cuMemcpyHtoD_v2(dFade.getValue(), hostFade,
+			fadeBytes), "cuMemcpyHtoD fade");
 		check(cuda.cuCtxSynchronize(), "H2D sync");
 		double h2dMs = (System.nanoTime() - h2dStart) / 1e6;
 
@@ -215,14 +255,34 @@ public final class CudaFirDemo {
 
 		hostOutput.read(0, output, 0, output.length);
 
-		// Validate stream 0 against a scalar CPU reference.
+		// Validate every stream (zero, full, partial and short crossfades).
 		double maxError = 0.0;
-		for (int n = 0; n < FRAMES; n++) {
-			float acc = 0.0f;
-			for (int k = 0; k < TAPS; k++) {
-				acc = Math.fma(input[n + TAPS - 1 - k], taps[k], acc);
+		for (int stream = 0; stream < STREAMS; stream++) {
+			int streamInput = stream * inputLength;
+			int streamTaps = stream * TAPS;
+			int streamOutput = stream * FRAMES;
+			int remaining = fade[stream];
+			for (int n = 0; n < FRAMES; n++) {
+				float cur = 0.0f;
+				for (int k = 0; k < TAPS; k++) {
+					cur = Math.fma(
+						input[streamInput + n + TAPS - 1 - k],
+						taps[streamTaps + k], cur);
+				}
+				if (remaining >= 1 && n < remaining) {
+					float oldAcc = 0.0f;
+					for (int k = 0; k < TAPS; k++) {
+						oldAcc = Math.fma(
+							input[streamInput + n + TAPS - 1 - k],
+							oldTaps[streamTaps + k], oldAcc);
+					}
+					float oldWeight = (float) (remaining - 1 - n) / 1023.0f;
+					cur = Math.fma(cur, 1.0f - oldWeight,
+						oldAcc * oldWeight);
+				}
+				maxError = Math.max(maxError,
+					Math.abs(cur - output[streamOutput + n]));
 			}
-			maxError = Math.max(maxError, Math.abs(acc - output[n]));
 		}
 
 		System.out.printf("kernel (200x): %8.3f ms / block%n", kernelMs);
@@ -232,11 +292,14 @@ public final class CudaFirDemo {
 		System.out.printf("round trip:    %8.3f ms / block%n", roundTripMs);
 		System.out.printf("CPU reference: %8.3f ms / block (78 FIRs measured earlier)%n",
 			78 * 0.25);
-		System.out.printf("max |GPU-CPU|: %.6f (stream 0)%n", maxError);
+		System.out.printf("max |GPU-CPU|: %.6f (all streams, crossfade)%n",
+			maxError);
 
 		check(cuda.cuMemFree_v2(dInput.getValue()), "cuMemFree input");
 		check(cuda.cuMemFree_v2(dTaps.getValue()), "cuMemFree taps");
+		check(cuda.cuMemFree_v2(dOldTaps.getValue()), "cuMemFree oldTaps");
 		check(cuda.cuMemFree_v2(dOutput.getValue()), "cuMemFree output");
+		check(cuda.cuMemFree_v2(dFade.getValue()), "cuMemFree fade");
 		check(cuda.cuCtxDestroy_v2(context.getValue()), "cuCtxDestroy");
 	}
 
@@ -280,8 +343,8 @@ public final class CudaFirDemo {
 		checkNvrtc(nvrtc.nvrtcCreateProgram(program, KERNEL_SOURCE, "fir.cu",
 			0, null, null), "nvrtcCreateProgram");
 
-		// RTX 5070 is sm_120, but the available NVRTC is 12.0. Compile for an
-		// older PTX target and let the CUDA 13.x driver JIT it forward.
+		// NVRTC may not expose every device SM target directly; compile for an
+		// older PTX target and let the newer CUDA driver JIT it forward.
 		String[][] optionSets = {
 			{"--gpu-architecture=" + ptxArch, "--std=c++14"},
 			{"--std=c++14"},
@@ -334,30 +397,38 @@ public final class CudaFirDemo {
 		return function.getValue();
 	}
 
-	private static Memory kernelParams(long input, long taps, long output,
-									   int frames, int tapCount) {
+	private static Memory kernelParams(long input, long taps, long oldTaps,
+									   long output, long fade, int frames,
+									   int tapCount) {
 		Memory argInput = new Memory(Long.BYTES);
 		Memory argTaps = new Memory(Long.BYTES);
+		Memory argOldTaps = new Memory(Long.BYTES);
 		Memory argOutput = new Memory(Long.BYTES);
+		Memory argFade = new Memory(Long.BYTES);
 		Memory argFrames = new Memory(Integer.BYTES);
 		Memory argTapsCount = new Memory(Integer.BYTES);
 		argInput.setLong(0, input);
 		argTaps.setLong(0, taps);
+		argOldTaps.setLong(0, oldTaps);
 		argOutput.setLong(0, output);
+		argFade.setLong(0, fade);
 		argFrames.setInt(0, frames);
 		argTapsCount.setInt(0, tapCount);
 
 		int pointerSize = Native.POINTER_SIZE;
-		Memory params = new Memory((long) pointerSize * 5);
+		Memory params = new Memory((long) pointerSize * 7);
 		params.setPointer(0, argInput);
 		params.setPointer(pointerSize, argTaps);
-		params.setPointer(pointerSize * 2L, argOutput);
-		params.setPointer(pointerSize * 3L, argFrames);
-		params.setPointer(pointerSize * 4L, argTapsCount);
+		params.setPointer(pointerSize * 2L, argOldTaps);
+		params.setPointer(pointerSize * 3L, argOutput);
+		params.setPointer(pointerSize * 4L, argFade);
+		params.setPointer(pointerSize * 5L, argFrames);
+		params.setPointer(pointerSize * 6L, argTapsCount);
 		return params;
 	}
 
-	private static void fillInputs(float[] input, float[] taps) {
+	private static void fillInputs(float[] input, float[] taps,
+								   float[] oldTaps, int[] fade) {
 		java.util.Random random = new java.util.Random(42);
 		for (int i = 0; i < input.length; i++) {
 			input[i] = (float) (random.nextDouble() * 0.5 - 0.25);
@@ -366,8 +437,11 @@ public final class CudaFirDemo {
 			int offset = stream * TAPS;
 			for (int k = 0; k < TAPS; k++) {
 				taps[offset + k] = (float) ((random.nextDouble() - 0.5) * 0.002);
+				oldTaps[offset + k] = (float) ((random.nextDouble() - 0.5) * 0.004);
 			}
 			taps[offset] = 0.5f;
+			oldTaps[offset] = -0.5f;
+			fade[stream] = FADE_PATTERN[stream % FADE_PATTERN.length];
 		}
 	}
 

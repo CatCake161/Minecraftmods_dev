@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FastLateTapBakerTest {
@@ -114,6 +115,62 @@ class FastLateTapBakerTest {
 		assertTrue(flatHigh > dampedHigh * 1.1,
 			"flat measured bands must bypass the 3 kHz damping: damped="
 				+ dampedHigh + " flat=" + flatHigh);
+	}
+
+	@Test
+	void rejectsInvalidResponseAndShapeBounds() {
+		assertThrows(IllegalArgumentException.class,
+			() -> FastLateTapBaker.bake(List.of(), 0, 32, 1, 0.005));
+		assertThrows(IllegalArgumentException.class,
+			() -> FastLateTapBaker.bake(List.of(), SAMPLE_RATE, 0, 1, 0.005));
+		assertThrows(IllegalArgumentException.class,
+			() -> FastLateTapBaker.bake(List.of(), SAMPLE_RATE, 32, 0, 0.005));
+		assertThrows(IllegalArgumentException.class,
+			() -> FastLateTapBaker.bake(List.of(), SAMPLE_RATE, 32, 25, 0.005));
+		for (double seconds : new double[]{0.0, -0.01, Double.NaN,
+			Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
+			assertThrows(IllegalArgumentException.class,
+				() -> FastLateTapBaker.bake(List.of(), SAMPLE_RATE, 32, 1,
+					seconds));
+		}
+		// Response frame limit.
+		assertThrows(IllegalArgumentException.class,
+			() -> FastLateTapBaker.bake(List.of(), 1, 32, 1, 8_000_001.0));
+		assertThrows(IllegalArgumentException.class,
+			() -> FastLateTapBaker.bake(List.of(), 1, 32, 1,
+				Double.MAX_VALUE));
+		// Total output sample limit.
+		assertThrows(IllegalArgumentException.class,
+			() -> FastLateTapBaker.bake(List.of(), SAMPLE_RATE, 222_223, 24,
+				0.001));
+	}
+
+	@Test
+	void skipsHugeOrOutOfRangeDelaysWithoutOverflow() {
+		LateReflectionBus.Tap huge = new LateReflectionBus.Tap(0,
+			1.0e300, 1.0, 9_000.0, new float[]{0.0f, 0.0f, -1.0f},
+			new int[]{1}, new float[]{1.0f});
+		LegacyTapBaker.BakedMatrix baked = FastLateTapBaker.bake(
+			List.of(huge), SAMPLE_RATE, 32, 2, 0.005);
+		for (int input = 0; input < 6; input++) {
+			for (int output = 0; output < 2; output++) {
+				for (int frame = 0; frame < 32; frame++) {
+					assertEquals(0.0f, baked.sample(input, output, frame));
+				}
+			}
+		}
+	}
+
+	@Test
+	void clampsOrSkipsInvalidTapScalars() {
+		LateReflectionBus.Tap nan = new LateReflectionBus.Tap(0,
+			Double.NaN, Double.NaN, Double.NaN,
+			new float[]{0.0f, 0.0f, -1.0f}, new int[]{0},
+			new float[]{1.0f});
+		LegacyTapBaker.BakedMatrix baked = FastLateTapBaker.bake(
+			List.of(nan), SAMPLE_RATE, 16, 1, 0.004);
+		assertEquals(1, baked.outputChannels());
+		assertEquals(0.0f, baked.sample(0, 0, 0));
 	}
 
 	/** One-sided DFT magnitude of one baked impulse response. */

@@ -1,10 +1,9 @@
 package com.example.cinema.client.media.audio.acoustics.path;
 
-import com.example.cinema.client.media.audio.acoustics.room.AcousticRoom;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneAnalysis;
+import com.example.cinema.client.media.audio.acoustics.truth.SyntheticSceneTruth;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
-
-import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -13,13 +12,13 @@ class ReflectionDelayBudgetTest {
 
 	@Test
 	void largeRoomBudgetFollowsRoomDiagonalAndOrder() {
-		AcousticRoom room = AcousticRoom.box(Vec3.ZERO,
-			new Vec3(48.0, 48.0, 48.0), List.of(), true, "");
+		AcousticSceneAnalysis analysis = SyntheticSceneTruth.airBox(48, 48, 48,
+			Vec3.ZERO, new Vec3(1.0, 1.0, 1.0), 1L, 0L).analysis();
 		double diagonal = Math.sqrt(3.0) * 48.0;
-		ReflectionDelayLimit limit = ReflectionDelayBudget.forRoom(room,
+		ReflectionDelayLimit limit = ReflectionDelayBudget.forRoom(analysis,
 			1.30, 1.3226666666666667);
 
-		assertEquals(diagonal, room.diagonal(), EPS);
+		assertEquals(diagonal, analysis.diagonalMeters(), EPS);
 		assertEquals(3.0 * diagonal / 343.0, limit.maxDelaySeconds(2), EPS);
 		assertEquals(4.0 * diagonal / 343.0, limit.maxDelaySeconds(3), EPS);
 		assertEquals(5.0 * diagonal / 343.0, limit.maxDelaySeconds(4), EPS);
@@ -29,12 +28,12 @@ class ReflectionDelayBudgetTest {
 
 	@Test
 	void smallRoomBudgetIsTighterThanTheHardCap() {
-		AcousticRoom room = AcousticRoom.box(Vec3.ZERO,
-			new Vec3(5.0, 5.0, 5.0), List.of(), true, "");
-		ReflectionDelayLimit limit = ReflectionDelayBudget.forRoom(room,
+		AcousticSceneAnalysis analysis = SyntheticSceneTruth.airBox(5, 5, 5,
+			Vec3.ZERO, new Vec3(1.0, 1.0, 1.0), 1L, 0L).analysis();
+		ReflectionDelayLimit limit = ReflectionDelayBudget.forRoom(analysis,
 			1.30, 1.3226666666666667);
 
-		assertEquals(5.0 * room.diagonal() / 343.0,
+		assertEquals(5.0 * analysis.diagonalMeters() / 343.0,
 			limit.maxDelaySeconds(4), EPS);
 	}
 

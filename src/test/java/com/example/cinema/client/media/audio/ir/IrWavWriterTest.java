@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** OpenAL-free checks of the hand-written mono 16-bit WAV writer. */
@@ -107,5 +108,38 @@ class IrWavWriterTest {
 		assertEquals(4_194_304, int24At(wav, 47), "0.5 * 8388607");
 		assertEquals(-4_194_303, int24At(wav, 50), "negative half scale");
 		assertEquals(8_388_607, int24At(wav, 53), "above unity clamps");
+	}
+
+	@Test
+	void sanitizesNonFinite24BitSamples() {
+		float[] mono = {Float.NaN, Float.POSITIVE_INFINITY,
+			Float.NEGATIVE_INFINITY, 2.0f, -2.0f};
+		byte[] wav = IrWavWriter.toBytes24(mono, 48_000);
+		assertEquals(0, int24At(wav, 44), "NaN becomes silence");
+		assertEquals(0, int24At(wav, 47), "+Inf becomes silence");
+		assertEquals(0, int24At(wav, 50), "-Inf becomes silence");
+		assertEquals(8_388_607, int24At(wav, 53), "positive clamp");
+		assertEquals(-8_388_607, int24At(wav, 56), "negative clamp");
+	}
+
+	@Test
+	void rejectsHeaderAndDataSizeOverflows() {
+		assertThrows(IllegalArgumentException.class,
+			() -> IrWavWriter.checkedDataBytes(65_536, 16, 1, 48_000));
+		assertThrows(IllegalArgumentException.class,
+			() -> IrWavWriter.checkedDataBytes(40_000, 16, 0, 48_000));
+		assertThrows(IllegalArgumentException.class,
+			() -> IrWavWriter.checkedDataBytes(1, 16, 1,
+				Integer.MAX_VALUE));
+		assertThrows(IllegalArgumentException.class,
+			() -> IrWavWriter.checkedDataBytes(2, 24, Integer.MAX_VALUE,
+				48_000));
+		assertThrows(IllegalArgumentException.class,
+			() -> IrWavWriter.checkedDataBytes(1, 16, -1, 48_000));
+		assertThrows(IllegalArgumentException.class,
+			() -> IrWavWriter.toBytes(new float[]{0.0f},
+				Integer.MAX_VALUE));
+		assertEquals(60,
+			IrWavWriter.checkedDataBytes(2, 24, 10, 48_000));
 	}
 }

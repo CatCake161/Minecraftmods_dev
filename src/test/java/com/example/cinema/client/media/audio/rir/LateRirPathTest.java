@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LateRirPathTest {
@@ -41,6 +42,84 @@ class LateRirPathTest {
 		} finally {
 			path.close();
 		}
+	}
+
+	@Test
+	void resetStateClearsHistoryButKeepsTheBakedMatrix() throws Exception {
+		LateRirPath path = new LateRirPath(SAMPLE_RATE, BLOCK, 2, 0.5);
+		try {
+			LateReflectionBus.Tap tap = new LateReflectionBus.Tap(0, 0.002,
+				0.5, 7_000.0, new float[]{0.0f, 0.0f, -1.0f},
+				new int[]{0, 1}, new float[]{0.8f, 0.6f});
+			path.request(List.of(tap));
+			long deadline = System.currentTimeMillis() + 2_000L;
+			while (!path.ready() && System.currentTimeMillis() < deadline) {
+				Thread.sleep(10L);
+			}
+			assertTrue(path.ready(), "late RIR should be prepared");
+			float[][] input = new float[6][BLOCK];
+			float[][] output = new float[2][BLOCK];
+			input[0][0] = 1.0f;
+			boolean nonzero = false;
+			for (int block = 0; block < 32 && !nonzero; block++) {
+				path.processBlock(input, BLOCK, output);
+				nonzero = hasEnergy(output);
+				java.util.Arrays.fill(input[0], 0.0f);
+			}
+			assertTrue(nonzero, "impulse should produce late energy");
+
+			path.resetState();
+			assertTrue(path.ready(), "resetState must keep the loaded matrix/taps");
+			assertNotNull(path.lastMatrix());
+			float[][] zero = new float[6][BLOCK];
+			assertTrue(path.processBlock(zero, BLOCK, output));
+			assertTrue(!hasEnergy(output), "convolution history must be cleared");
+
+			input[0][0] = 1.0f;
+			nonzero = false;
+			for (int block = 0; block < 32 && !nonzero; block++) {
+				path.processBlock(input, BLOCK, output);
+				nonzero = hasEnergy(output);
+				java.util.Arrays.fill(input[0], 0.0f);
+			}
+			assertTrue(nonzero, "the retained matrix should still convolve");
+		} finally {
+			path.close();
+		}
+	}
+
+	@Test
+	void preparedRequestPublishesToWorker() throws Exception {
+		LateRirPath path = new LateRirPath(SAMPLE_RATE, BLOCK, 2, 0.5);
+		try {
+			LateReflectionBus.Tap tap = new LateReflectionBus.Tap(0, 0.002,
+				0.5, 7_000.0, new float[]{0.0f, 0.0f, -1.0f},
+				new int[]{0, 1}, new float[]{0.8f, 0.6f});
+			LateRirPath.PreparedRequest prepared =
+				LateRirPath.prepareRequest(List.of(tap), null);
+			path.requestPrepared(prepared);
+			assertTrue(path.requestCount() >= 1L);
+			long deadline = System.currentTimeMillis() + 2_000L;
+			while (!path.ready() && System.currentTimeMillis() < deadline) {
+				Thread.sleep(10L);
+			}
+			assertTrue(path.ready(), "prepared late RIR should bake");
+			assertTrue(path.bakeCount() >= 1L);
+			assertTrue(path.lastMatrix() != null);
+		} finally {
+			path.close();
+		}
+	}
+
+	private static boolean hasEnergy(float[][] output) {
+		for (float[] channel : output) {
+			for (float value : channel) {
+				if (Math.abs(value) > 1.0e-6f) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	@Test

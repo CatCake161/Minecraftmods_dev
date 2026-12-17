@@ -2,7 +2,7 @@ package com.example.cinema.client.media.audio.rir;
 
 import com.example.cinema.client.media.audio.AcousticScale;
 import com.example.cinema.client.media.audio.acoustics.room.AcousticMaterials;
-import com.example.cinema.client.media.audio.acoustics.room.AcousticRoom;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneAnalysis;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
@@ -26,7 +26,7 @@ public final class ArdBoxSceneBuilder {
 	}
 
 	/** Returns {@code null} when the room/air mask cannot be decomposed. */
-	public static ArdBoxPlan build(Level level, AcousticRoom room, Vec3 listener,
+	public static ArdBoxPlan build(Level level, AcousticSceneAnalysis room, Vec3 listener,
 								   double solverFcHz) {
 		if (level == null || room == null || !room.valid() || listener == null) {
 			return null;

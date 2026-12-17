@@ -10,13 +10,24 @@ package com.example.cinema.client.media.audio.ir;
  * {@code e^(+i*2*pi*k*n/N)}.
  */
 public final class IrFft {
+	/** Largest supported power-of-two FFT size that fits a positive int. */
+	private static final int MAX_POWER_OF_TWO = 1 << 30;
+
 	private IrFft() {
 	}
 
-	/** Smallest power of two greater than or equal to {@code value}. */
+	/**
+	 * Smallest power of two greater than or equal to {@code value}.
+	 * Rejects values above {@code 2^30} instead of overflowing into a
+	 * non-progressing shift loop.
+	 */
 	public static int nextPowerOfTwo(int value) {
 		if (value <= 1) {
 			return 1;
+		}
+		if (value > MAX_POWER_OF_TWO) {
+			throw new IllegalArgumentException(
+				"FFT size exceeds the supported power-of-two range");
 		}
 		int result = 1;
 		while (result < value) {

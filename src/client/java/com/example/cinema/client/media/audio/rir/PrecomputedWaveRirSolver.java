@@ -6,13 +6,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
- * Offline bridge: exposes a precomputed FDTD/hybrid WAV as a
- * {@link WaveRirSolver}.
+ * Offline bridge: exposes a precomputed low-frequency RIR (FDTD/hybrid WAV)
+ * as a {@link WaveRirSolver}.
  *
- * <p>This is the R3a path: M0 (or a future offline exporter) writes the low RIR;
- * the game loads it by path. It deliberately does not run PFFDTD inside the
- * client. A single-channel WAV is valid for the FL single-source demo; the
- * eventual per-speaker path will load one WAV per output channel.
+ * <p>Low RIR WAV files are produced offline and loaded by path at runtime;
+ * the client deliberately does not run PFFDTD. The WAV channel count becomes
+ * the returned {@link SpatialRir} channel count, so a single-channel file
+ * covers the FL single-source case and a multi-channel file supplies all
+ * output channels.
  */
 public final class PrecomputedWaveRirSolver implements WaveRirSolver {
 	private final Path file;

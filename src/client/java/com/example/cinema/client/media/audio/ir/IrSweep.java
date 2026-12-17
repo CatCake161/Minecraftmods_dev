@@ -85,7 +85,12 @@ public final class IrSweep {
 			|| sweep.length == 0) {
 			throw new IllegalArgumentException("empty capture or sweep");
 		}
-		int size = IrFft.nextPowerOfTwo(recorded.length + sweep.length);
+		long needed = (long) recorded.length + sweep.length;
+		if (needed > (1 << 30)) {
+			throw new IllegalArgumentException(
+				"capture and sweep exceed the maximum FFT size");
+		}
+		int size = IrFft.nextPowerOfTwo((int) needed);
 		double[] xr = new double[size];
 		double[] xi = new double[size];
 		double[] yr = new double[size];

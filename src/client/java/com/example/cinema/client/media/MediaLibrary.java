@@ -13,8 +13,10 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -33,6 +35,8 @@ public final class MediaLibrary {
 	private static final long FULL_HASH_LIMIT_BYTES = 64L * 1024 * 1024;
 	private static final int FINGERPRINT_SAMPLE_BYTES = 4 * 1024 * 1024;
 	private static final String EXTERNAL_PREFIX = "lib/";
+	private static final String RESERVED_DEFAULT_DIRECTORY = "lib";
+	static final int MAX_LIST_ENTRIES = 250;
 	private static final Set<String> VIDEO_EXTENSIONS = Set.of(
 		"mp4", "mkv", "webm", "mov", "m4v", "avi", "ts", "m2ts");
 
@@ -77,18 +81,31 @@ public final class MediaLibrary {
 		if (parsed == null || parsed.library() == null) {
 			throw new IOException("Unknown media library");
 		}
-		String relative = MediaKey.normalize(parsed.relative());
+		return resolveLibraryPath(parsed.library(), parsed.relative(), key);
+	}
+
+	static Path resolveLibraryPath(LibraryRegistry.Library library, String relativeRaw,
+								   String shownKey) throws IOException {
+		if (library == null) {
+			throw new IOException("Unknown media library");
+		}
+		String relative = MediaKey.normalize(relativeRaw);
 		if (relative == null) {
 			throw new IOException("Invalid media key");
 		}
-		Path root = parsed.library().root();
+		if (LibraryRegistry.DEFAULT_ID.equals(library.id())
+			&& isReservedDefaultPath(relative)) {
+			throw new IOException("Invalid media key");
+		}
+		Path root = library.root().toAbsolutePath().normalize();
 		Path file = root.resolve(relative).normalize();
 		if (!file.startsWith(root)) {
 			throw new IOException("Media key escapes the library");
 		}
 		if (!Files.isRegularFile(file)) {
-			throw new IOException("Media file not found: " + displayKey(key));
+			throw new IOException("Media file not found: " + displayKey(shownKey));
 		}
+		ensureContained(root, file, "Media key escapes the library");
 		return file;
 	}
 
@@ -98,8 +115,28 @@ public final class MediaLibrary {
 		if (library == null) {
 			throw new IOException("Media is outside the registered libraries");
 		}
-		String relative = library.root().relativize(absolute).toString().replace('\\', '/');
-		return library.id().equals(LibraryRegistry.DEFAULT_ID)
+		return libraryKey(library, absolute);
+	}
+
+	static String libraryKey(LibraryRegistry.Library library, Path file) throws IOException {
+		if (library == null) {
+			throw new IOException("Unknown media library");
+		}
+		Path root = library.root().toAbsolutePath().normalize();
+		Path absolute = file.toAbsolutePath().normalize();
+		if (!absolute.startsWith(root)) {
+			throw new IOException("Media is outside the registered libraries");
+		}
+		ensureContained(root, absolute, "Media path escapes the library");
+		String relative = root.relativize(absolute).toString().replace('\\', '/');
+		if (MediaKey.normalize(relative) == null) {
+			throw new IOException("Invalid media path");
+		}
+		if (LibraryRegistry.DEFAULT_ID.equals(library.id())
+			&& isReservedDefaultPath(relative)) {
+			throw new IOException("Media is in a reserved library path");
+		}
+		return LibraryRegistry.DEFAULT_ID.equals(library.id())
 			? relative
 			: EXTERNAL_PREFIX + library.id() + "/" + relative;
 	}
@@ -107,6 +144,14 @@ public final class MediaLibrary {
 	/** Lists directories, video files and audio-only files in one library folder. */
 	public static List<Entry> list(String libraryId, String folder) throws IOException {
 		LibraryRegistry.Library library = LibraryRegistry.findById(libraryId);
+		if (library == null) {
+			throw new IOException("Unknown media library");
+		}
+		return listLibrary(library, folder);
+	}
+
+	static List<Entry> listLibrary(LibraryRegistry.Library library, String folder)
+		throws IOException {
 		if (library == null) {
 			throw new IOException("Unknown media library");
 		}
@@ -119,39 +164,116 @@ public final class MediaLibrary {
 			normalizedFolder = key;
 		}
 		String folderKey = normalizedFolder;
-		Path root = library.root();
-		Path directory = folderKey.isEmpty() ? root : root.resolve(folderKey).normalize();
-		if (!directory.startsWith(root) || !Files.isDirectory(directory)) {
+		if (LibraryRegistry.DEFAULT_ID.equals(library.id()) && !folderKey.isEmpty()
+			&& isReservedDefaultPath(folderKey)) {
 			throw new IOException("Media folder not found: " + folderKey);
 		}
+		Path root = library.root().toAbsolutePath().normalize();
+		Path directory = folderKey.isEmpty() ? root : root.resolve(folderKey).normalize();
+		if (!directory.startsWith(root)) {
+			throw new IOException("Media folder escapes the library");
+		}
+		if (!Files.isDirectory(directory)) {
+			throw new IOException("Media folder not found: " + folderKey);
+		}
+		ensureContained(root, directory, "Media folder escapes the library");
 		List<Entry> entries = new ArrayList<>();
 		try (Stream<Path> stream = Files.list(directory)) {
-			stream.sorted(Comparator.comparing(path -> path.getFileName().toString().toLowerCase(Locale.ROOT)))
-				.limit(250)
-				.forEach(path -> {
-					String name = path.getFileName().toString();
-					if (name.startsWith(".") || name.equalsIgnoreCase("desktop.ini")) {
-						return;
+			List<Path> candidates = stream
+				.filter(path -> isListable(root, library, folderKey, path))
+				.sorted(Comparator.comparing(
+					path -> path.getFileName().toString().toLowerCase(Locale.ROOT)))
+				.limit(MAX_LIST_ENTRIES)
+				.toList();
+			for (Path path : candidates) {
+				String name = path.getFileName().toString();
+				String relative = folderKey.isEmpty() ? name : folderKey + "/" + name;
+				String key = LibraryRegistry.DEFAULT_ID.equals(library.id())
+					? relative
+					: EXTERNAL_PREFIX + library.id() + "/" + relative;
+				if (Files.isDirectory(path)) {
+					entries.add(new Entry(key, name, library.id(), relative, true, 0L));
+				} else if (isMediaFile(name) && Files.isRegularFile(path)) {
+					try {
+						entries.add(new Entry(key, name, library.id(), folderKey, false,
+							Files.size(path)));
+					} catch (IOException ignored) {
+						// Skip files that disappeared during the scan.
 					}
-					String relative = folderKey.isEmpty() ? name : folderKey + "/" + name;
-					String key = library.id().equals(LibraryRegistry.DEFAULT_ID)
-						? relative
-						: EXTERNAL_PREFIX + library.id() + "/" + relative;
-					if (Files.isDirectory(path)) {
-						entries.add(new Entry(key, name, library.id(), relative, true, 0L));
-					} else if (isMediaFile(name) && Files.isRegularFile(path)) {
-						try {
-							entries.add(new Entry(key, name, library.id(), folderKey, false, Files.size(path)));
-						} catch (IOException ignored) {
-							// Skip files that disappeared during the scan.
-						}
-					}
-				});
+				}
+			}
 		}
 		entries.sort(Comparator
 			.comparing(Entry::directory).reversed()
 			.thenComparing(entry -> entry.name().toLowerCase(Locale.ROOT)));
 		return entries;
+	}
+
+	private static boolean isListable(Path root, LibraryRegistry.Library library,
+									  String folderKey, Path path) {
+		Path fileName = path.getFileName();
+		if (fileName == null) {
+			return false;
+		}
+		String name = fileName.toString();
+		if (name.isEmpty() || name.startsWith(".") || name.equalsIgnoreCase("desktop.ini")) {
+			return false;
+		}
+		String relative = folderKey.isEmpty() ? name : folderKey + "/" + name;
+		if (MediaKey.normalize(relative) == null) {
+			return false;
+		}
+		if (LibraryRegistry.DEFAULT_ID.equals(library.id()) && folderKey.isEmpty()
+			&& isReservedDefaultPath(relative)) {
+			return false;
+		}
+		try {
+			ensureContained(root, path, "Media path escapes the library");
+		} catch (IOException e) {
+			return false;
+		}
+		return Files.isDirectory(path)
+			|| (Files.isRegularFile(path) && isMediaFile(name));
+	}
+
+	private static boolean isReservedDefaultPath(String relative) {
+		int slash = relative.indexOf('/');
+		String first = slash < 0 ? relative : relative.substring(0, slash);
+		return RESERVED_DEFAULT_DIRECTORY.equalsIgnoreCase(first);
+	}
+
+	private static void ensureContained(Path root, Path candidate, String message)
+		throws IOException {
+		Path normalizedRoot = root.toAbsolutePath().normalize();
+		Path normalizedCandidate = candidate.toAbsolutePath().normalize();
+		if (!normalizedCandidate.startsWith(normalizedRoot)) {
+			throw new IOException(message);
+		}
+		Path realRoot;
+		try {
+			realRoot = normalizedRoot.toRealPath();
+		} catch (IOException e) {
+			throw new IOException(message, e);
+		}
+		Path probe = normalizedCandidate;
+		Deque<Path> missing = new ArrayDeque<>();
+		while (probe != null && !Files.exists(probe)) {
+			Path name = probe.getFileName();
+			if (name != null) {
+				missing.addFirst(name);
+			}
+			probe = probe.getParent();
+		}
+		if (probe == null) {
+			throw new IOException(message);
+		}
+		Path resolved = probe.toRealPath();
+		for (Path part : missing) {
+			resolved = resolved.resolve(part);
+		}
+		if (!resolved.normalize().startsWith(realRoot)) {
+			throw new IOException(message);
+		}
 	}
 
 	public static List<Entry> list(String folder) throws IOException {

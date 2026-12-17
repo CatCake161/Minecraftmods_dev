@@ -6,21 +6,24 @@
 
 1. 用 JNA 加载 NVIDIA 驱动导出的 `nvcuda.dll`；
 2. 用 NVRTC 在运行时把 CUDA C++ 编译成 PTX（不需要安装 CUDA Toolkit）；
-3. 用 CUDA Driver API 运行 78 路 × 2048 帧 × 4096 taps 的 FIR 卷积，
-   并与 CPU 参考结果比较。
+3. 用 CUDA Driver API 运行 78 路 × 2048 帧 × 4096 taps 的 FIR 卷积（含
+   生产 `fir_conv.ptx` 同款 7 参数 old/new tap crossfade 契约），
+   并与全部 78 路的 CPU 参考结果比较。
 
 ## 实测结果（RTX 5070 Laptop，sm_120）
 
 ```text
 device:        NVIDIA GeForce RTX 5070 Laptop GPU (sm_120)
 nvrtc:         12.8
-ptx size:      3314 bytes
-kernel:        1.32 ms / block
-H2D:           0.52 ms
-D2H:           0.26 ms
-round trip:    2.10 ms / block
-CPU reference: 19.50 ms / block（78 个 4096-tap FIR）
-max |GPU-CPU|: 0.000000
+nvrtc options: --gpu-architecture=compute_90 --std=c++14
+ptx size:      5838 bytes
+kernel (200x): 1.545 ms / block
+one kernel:    1.389 ms
+H2D:           0.839 ms
+D2H:           0.420 ms
+round trip:    2.648 ms / block
+CPU reference: 19.500 ms / block（78 个 4096-tap FIR）
+max |GPU-CPU|: 0.000000（all streams, crossfade）
 ```
 
 ## 运行
@@ -49,8 +52,9 @@ $env:PATH="$lib;$env:PATH"
 ```
 
 - `--enable-native-access=ALL-UNNAMED` 是 JDK 24+ 的警告抑制；Java 21 不需要。
-- 生产环境不建议在运行时依赖 NVRTC：把编译好的 PTX（本示例约 3.3 KB）
-  作为 resource 嵌入，用 `cuModuleLoadData` 加载即可。
+- 生产环境不建议在运行时依赖 NVRTC：把编译好的 PTX（本示例约 5.8 KB）
+  作为 resource 嵌入，用 `cuModuleLoadData` 加载即可；示例内核与随模组打包的
+  `fir_conv.ptx` 使用同一 7 参数 old/new tap crossfade 契约。
 
 ## 与模组集成
 

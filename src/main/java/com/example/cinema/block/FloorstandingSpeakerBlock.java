@@ -65,24 +65,23 @@ public class FloorstandingSpeakerBlock extends SpeakerBlock {
 	@Override
 	public <T extends BlockEntity> BlockEntityTicker<T> getTicker(Level level, BlockState state,
 																  BlockEntityType<T> type) {
-		if (level.isClientSide || state.getValue(HALF) != DoubleBlockHalf.LOWER) {
+		if (!shouldTick(level.isClientSide, state.getValue(HALF))) {
 			return null;
 		}
-		// Speakers placed before the block became two blocks tall load as a
-		// lone lower half. Extend them upward once there is room.
-		return (tickLevel, pos, tickState, blockEntity) -> {
-			if (blockEntity instanceof SpeakerBlockEntity speaker) {
-				speaker.serverTick(tickLevel);
-			}
-			BlockState above = tickLevel.getBlockState(pos.above());
-			if (above.is(this) && above.getValue(HALF) == DoubleBlockHalf.UPPER) {
-				return;
-			}
-			if (above.canBeReplaced()) {
-				tickLevel.setBlock(pos.above(), tickState.setValue(HALF, DoubleBlockHalf.UPPER),
-					Block.UPDATE_ALL);
-			}
-		};
+		// The upper half is paired only on placement. Regenerating it from the
+		// ticker would let any non-player removal cause a free duplicate.
+		return FloorstandingSpeakerBlock::tick;
+	}
+
+	static boolean shouldTick(boolean clientSide, DoubleBlockHalf half) {
+		return !clientSide && half == DoubleBlockHalf.LOWER;
+	}
+
+	static <T extends BlockEntity> void tick(Level tickLevel, BlockPos pos,
+											  BlockState tickState, T blockEntity) {
+		if (blockEntity instanceof SpeakerBlockEntity speaker) {
+			speaker.serverTick(tickLevel);
+		}
 	}
 
 	@Override

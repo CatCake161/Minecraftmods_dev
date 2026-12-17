@@ -301,7 +301,7 @@ extern "C" __global__ void rt_trace(
 		// energy into later bounces instead of being forced fully diffuse.
 		float scatterValue = fminf(1.0f, fmaxf(0.0f, scatter[cell]));
 		energy *= reflect[cell];
-		if (energy < 1.0e-5f) {
+		if (!isfinite(energy) || energy < 1.0e-5f) {
 			break;
 		}
 

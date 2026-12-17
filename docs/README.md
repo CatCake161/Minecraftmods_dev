@@ -3,15 +3,15 @@
 > 先读本页，再按任务进入对应文档。**当前实现状态以本页 + `TODO.md` + 进行中的设计文档为准**；
 > `archive/` 只保留历史，不再维护“当前状态”。
 >
-> 最后审查/更新：2026-12-15。
+> 最后审查/更新：2026-12-16。
 
-## 1. 当前状态（2026-12-15）
+## 1. 当前状态（2026-12-16）
 
 - 分支：`r5-acoustic-overhaul`（当前开发分支）；`acoustic-simulation` 保留 R5 前的检查点 `c883ab4`；`main` 是稳定基线。
 - 声学主线：R0、M0、R1、R2、R3、R4a–R4d0b 已完成；**R5 进行中**——GPU-ARD multibox 低频 RIR、RT 房间检测/光追修正、order 1–3 specular、统一高频 RIR、8 带、RT early field、per-speaker late top-2、单边缘绕射近似、扬声器指向性进入 RT/GPU 路径。
 - 默认开启：R1 direct RIR（`cinema.audio.rir`）、R2 late RIR（`cinema.audio.lateRir`）、R3 low 标志（`cinema.audio.r3low`，需先用 `/cinema_rir low ard` 求解或加载低 RIR set）、`lateReverb`、`scattering`、`rayTracing`；可用对应 `-Dcinema.audio.*=false` 或 Mod Menu/命令回退。
 - 默认关闭（opt-in）：CUDA FIR（`-Dcinema.audio.cuda=true`）、CUDA specular（`-Dcinema.audio.cudaSpecular=true`）、单边缘 Maekawa 绕射（`diffractionEnabled` / `-Dcinema.audio.diffraction=true`，运行时用 `/cinema_rir diffraction ...` 切换）、late material EQ（`lateMaterialEq`）。
-- 验证：最近一次 `test` 为 73 suites / **370 tests, 0 failures, 1 skipped**（跳过的是离线探针；2026-12-12 构建输出）；`checkstyleClient` 报告生成于 2026-12-12。
+- 验证：2026-12-16 完整 `test checkstyleClient checkstyleMain` BUILD SUCCESSFUL，**108 suites / 512 tests / 0 failures / 0 errors / 1 skipped**，checkstyle 通过。
 - 统一高频 RIR：order 1–2 specular、RT early、order ≥3 late 合并进同一 6×N 矩阵，长度 **2.5 s**，8 带（250/500/1k/2k/4k/8k/16k/20k）；`/cinema_ir export` 输出听者位置 mono IR（48 kHz 24-bit）。
 - 延迟上限：`maxDelay(order) = min(historySafe, (order + 1) · roomDiagonal / c)`；无房间盒时回退 `min(historySafe, hardCap)`。相对直达声的 `lateFloorDb` dB 门限已删除。
 - 下一步：R5 收尾（见 `TODO.md`）→ R4d1 FOA/GPU Peak、完整 BTMS/UTD、early tap 完整 speaker FIR/指向性评估、离线 FDTD 10 kHz 验证（用户计划，未开始）。

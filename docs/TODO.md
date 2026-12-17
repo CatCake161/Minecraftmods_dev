@@ -5,7 +5,7 @@
 > 文档入口见 [README.md](README.md)；当前声学阶段见
 > [acoustics/R5-ACOUSTIC-OVERHAUL.md](acoustics/R5-ACOUSTIC-OVERHAUL.md)。
 >
-> 最后审查/更新：2026-12-15（分支 `r5-acoustic-overhaul`）。
+> 最后审查/更新：2026-12-16（分支 `r5-acoustic-overhaul`）。
 
 ## 1. 声学 R5（当前重点）
 
@@ -147,7 +147,7 @@ tail 低通、EDR NaN 清理与 8 带 T30 标签修正；late bin 每 bin 两个
 - [ ] CI 构建。
 - [ ] 单元测试：屏幕几何、投影 UV、梯形、5.1 矩阵。
 - [ ] 单元测试：镜像源/光追/指向性的补充回归用例（已有 `MirrorPlaneDiscoveryTest`、
-  `ImageSourceSolverTest`、`ImageSourcePathSolverTest`、`AcousticRoomTest`、
+  `ImageSourceSolverTest`、`ImageSourcePathSolverTest`、`AcousticSceneTruthContractTest`、
   `SpeakerDirectivityServiceTest`、`VbapTest` 等）。
 
 ## 4. 暂不处理（用户决定，不阻塞）
@@ -161,8 +161,8 @@ tail 低通、EDR NaN 清理与 8 带 T30 标签修正；late bin 每 bin 两个
 - R0/M0/R1/R2/R3/R4a–R4d0b 完成；R5 已落地 multibox ARD、RT early field、
   8 带、top-2 speaker late、绕射近似、RT/GPU 指向性、2.5 s 矩阵；详见
   [acoustics/R5-ACOUSTIC-OVERHAUL.md](acoustics/R5-ACOUSTIC-OVERHAUL.md)。
-- 最近验证：73 suites / 370 tests，0 failures，1 skipped（2026-12-12）；
-  `checkstyleClient` 报告生成于 2026-12-12。
+- 最近验证：2026-12-16 完整 `test checkstyleClient checkstyleMain` BUILD SUCCESSFUL，
+  108 suites / 512 tests，0 failures，0 errors，1 skipped。
   `/cinema_ir export` 输出听者位置 mono IR（24-bit）。
 - 历史完成项和详细验收记录见
   [archive/TODO-2026-12-full.md](archive/TODO-2026-12-full.md)。

@@ -2,18 +2,10 @@ package com.example.cinema.client.media.audio.ir;
 
 import com.example.cinema.CinemaLog;
 import com.example.cinema.client.media.audio.AcousticScale;
-import com.example.cinema.client.media.audio.acoustics.path.DirectPropagationDelay;
-import com.example.cinema.client.media.audio.acoustics.propagation.AirAbsorption;
 import com.example.cinema.client.media.audio.dsp.Biquad;
-import com.example.cinema.client.media.audio.dsp.MinimumPhaseFir;
 import com.example.cinema.client.media.audio.playback.CinemaAudioEngine;
-import com.example.cinema.client.media.audio.playback.OutputLimiter;
 import com.example.cinema.client.media.audio.playback.ReflectionSource;
 import com.example.cinema.client.media.audio.reflection.LateReflectionBus;
-import com.example.cinema.client.media.audio.rir.Lr4Crossover;
-import com.example.cinema.client.media.audio.rir.LegacyTapBaker;
-import com.example.cinema.client.media.audio.rir.MatrixPartitionedConvolver;
-import com.example.cinema.client.media.audio.rir.SpatialRir;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.openal.AL;
 import org.lwjgl.openal.AL10;
@@ -30,12 +22,8 @@ import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.nio.ShortBuffer;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Map;
 
-import static org.lwjgl.openal.AL10.AL_BUFFER;
 import static org.lwjgl.openal.AL10.AL_FORMAT_MONO16;
 import static org.lwjgl.openal.AL10.AL_GAIN;
 import static org.lwjgl.openal.AL10.AL_MAX_GAIN;
@@ -84,7 +72,6 @@ public final class LoopbackIrEngine {
 	private static final int OUTPUT_CHANNELS = 2;
 	private static final double MAX_MASTER_GAIN = Math.pow(10.0, 18.0 / 20.0);
 	private static final double WET_LFE_LOWPASS_HZ = 120.0;
-	private static final int LATE_HISTORY_FRAMES = 262_144;
 	private static final float MAX_SOURCE_GAIN = 64.0f;
 
 	private LoopbackIrEngine() {
@@ -136,70 +123,13 @@ public final class LoopbackIrEngine {
 		int totalFrames = Math.max(1, (int) Math.ceil(seconds * SAMPLE_RATE));
 		float[] impulse = new float[totalFrames];
 		impulse[0] = 1.0f;
-		Mix noLow = buildMix(snapshot.withLowEnabled(false), impulse,
-			totalFrames, true);
-		float[] noLowMono = monoSum(noLow, totalFrames);
-		float[] lowMono = lowPathMono(snapshot, impulse, totalFrames,
-			new java.util.IdentityHashMap<>());
+		LoopbackMixPlan noLow = LoopbackMixPlan.build(
+			snapshot.withLowEnabled(false), impulse, totalFrames, true);
+		float[] noLowMono = noLow.open().monoSum(totalFrames);
+		float[] lowMono = LoopbackMixPlan.lowPathMono(snapshot, impulse,
+			totalFrames);
 		return new Levels(bandRms(noLowMono, lowHz, highHz),
 			bandRms(lowMono, lowHz, highHz));
-	}
-
-	/**
-	 * Mono sum of the R3 low path only: native low RIR, LR4 low branch and the
-	 * same per-source distance/trim plus engine base gain as the direct path.
-	 * Receiver volume, mute, limiter, user low trim and calibration are
-	 * deliberately excluded; the calibration gain is applied afterwards.
-	 */
-	private static float[] lowPathMono(IrAcousticSnapshot snapshot,
-									   float[] impulse, int totalFrames,
-									   Map<Object, float[]> cache) {
-		float[] mono = new float[totalFrames];
-		SpatialRir lowRir = snapshot.lowRir();
-		if (lowRir == null) {
-			return mono;
-		}
-		int count = Math.min(lowRir.channels(),
-			Math.min(snapshot.positions().length, snapshot.gains().length));
-		if (count <= 0) {
-			return mono;
-		}
-		float[][] signals = new float[count][totalFrames];
-		for (int i = 0; i < count; i++) {
-			float[] signal = filtered(impulse, lowRir.samples()[i], cache);
-			System.arraycopy(signal, 0, signals[i], 0,
-				Math.min(signal.length, totalFrames));
-		}
-		Lr4Crossover crossover = new Lr4Crossover(count, SAMPLE_RATE,
-			snapshot.r3CrossoverHz());
-		float[][] lowPass = new float[count][totalFrames];
-		float[][] discard = new float[count][totalFrames];
-		crossover.split(signals, totalFrames, lowPass, discard);
-		for (int i = 0; i < count; i++) {
-			// The low RIR already contains source-to-receiver propagation.
-			// The live engine cancels the direct-path distance gain before
-			// adding this buffer; the calibration reference must do the same.
-			float gain = (float) (gainAt(snapshot.gains(), i, 1.0f)
-				* gainAt(snapshot.occlusionGains(), i, 1.0f)
-				* CinemaAudioEngine.OUTPUT_BASE_GAIN);
-			for (int n = 0; n < totalFrames; n++) {
-				mono[n] += lowPass[i][n] * gain;
-			}
-		}
-		return mono;
-	}
-
-	private static float[] monoSum(Mix mix, int frames) {
-		float[] mono = new float[frames];
-		for (SourceSpec spec : mix.sources()) {
-			float[] signal = spec.signal();
-			int count = Math.min(frames, signal.length);
-			float gain = spec.gain();
-			for (int i = 0; i < count; i++) {
-				mono[i] += signal[i] * gain;
-			}
-		}
-		return mono;
 	}
 
 	private static double bandRms(float[] samples, double lowHz,
@@ -250,12 +180,17 @@ public final class LoopbackIrEngine {
 		double duration = Math.max(1.0, Math.min(30.0, seconds));
 		float[] sweep = IrSweep.exponentialSweep(duration, SAMPLE_RATE);
 		double maxDelay = maxDelaySeconds(snapshot);
-		int totalFrames = sweep.length
-			+ (int) Math.ceil(maxDelay * SAMPLE_RATE)
-			+ (int) Math.ceil(TAIL_SECONDS * SAMPLE_RATE)
-			+ BLOCK_FRAMES;
-		Mix mix = buildMix(snapshot, sweep, totalFrames);
-		if (mix.sources().isEmpty()) {
+		int totalFrames = captureFramesFor(sweep.length, maxDelay);
+		LoopbackMixPlan mix;
+		try {
+			mix = LoopbackMixPlan.build(snapshot, sweep, totalFrames, false);
+		} catch (IllegalArgumentException e) {
+			throw new UnavailableException(
+				"offline loopback capture exceeds supported limits: "
+					+ e.getMessage(), e);
+		}
+		LoopbackMixPlan.Opened opened = mix.open();
+		if (opened.sources().isEmpty()) {
 			throw new UnavailableException("no audible sources in the snapshot");
 		}
 
@@ -263,9 +198,9 @@ public final class LoopbackIrEngine {
 		float[] mono;
 		String note;
 		int renderedSources;
-		boolean limiterEngaged = mix.limiterEngaged();
+		boolean limiterEngaged = opened.limiterEngaged();
 		try {
-			mono = device.render(mix.sources(), totalFrames);
+			mono = device.render(opened, totalFrames);
 			note = device.note();
 			renderedSources = device.sourceCount();
 		} finally {
@@ -294,440 +229,65 @@ public final class LoopbackIrEngine {
 			decay, elapsedMillis, renderedSources, limiterEngaged, note);
 	}
 
-	/** Longest delay carried by the snapshot, bounded by the capture window. */
-	private static double maxDelaySeconds(IrAcousticSnapshot snapshot) {
+	/** Total capture frames covering the sweep, delay and post-peak tail. */
+	static int captureFramesFor(int sweepFrames, double maxDelaySeconds)
+		throws UnavailableException {
+		if (sweepFrames <= 0) {
+			throw new UnavailableException("sweep has no samples");
+		}
+		if (!Double.isFinite(maxDelaySeconds) || maxDelaySeconds < 0.0) {
+			throw new UnavailableException("invalid loopback capture delay");
+		}
+		long overhead = (long) sweepFrames
+			+ (long) Math.ceil(TAIL_SECONDS * SAMPLE_RATE) + BLOCK_FRAMES;
+		long maxDelayFrames = Integer.MAX_VALUE - overhead;
+		if (maxDelayFrames < 0L
+			|| maxDelaySeconds > maxDelayFrames / (double) SAMPLE_RATE) {
+			throw new UnavailableException("loopback capture is too long");
+		}
+		long delayFrames = (long) Math.ceil(maxDelaySeconds * SAMPLE_RATE);
+		return (int) (overhead + delayFrames);
+	}
+
+	/** Longest delay carried by the snapshot. */
+	static double maxDelaySeconds(IrAcousticSnapshot snapshot) {
 		double max = 0.0;
 		for (float delay : snapshot.delays()) {
-			if (Float.isFinite(delay)) {
-				max = Math.max(max, delay);
+			if (Float.isFinite(delay) && delay > max) {
+				max = delay;
 			}
 		}
 		for (ReflectionSource reflection : snapshot.reflections()) {
-			if (reflection != null) {
-				max = Math.max(max, reflection.delaySeconds());
+			if (reflection != null && Double.isFinite(reflection.delaySeconds())
+				&& reflection.delaySeconds() > max) {
+				max = reflection.delaySeconds();
 			}
 		}
 		for (LateReflectionBus.Tap tap : snapshot.lateTaps()) {
-			if (tap != null) {
-				max = Math.max(max, tap.delaySeconds());
+			if (tap != null && Double.isFinite(tap.delaySeconds())
+				&& tap.delaySeconds() > max) {
+				max = tap.delaySeconds();
 			}
 		}
 		if (snapshot.directRir() != null) {
-			max = Math.max(max, snapshot.directRir().lengthSeconds());
+			double length = snapshot.directRir().lengthSeconds();
+			if (Double.isFinite(length)) {
+				max = Math.max(max, length);
+			}
 		}
 		if (snapshot.lateMatrix() != null) {
-			max = Math.max(max, snapshot.lateMatrix().lengthSeconds());
+			double length = snapshot.lateMatrix().lengthSeconds();
+			if (Double.isFinite(length)) {
+				max = Math.max(max, length);
+			}
 		}
 		if (snapshot.lowRir() != null) {
-			max = Math.max(max, snapshot.lowRir().lengthSeconds());
-		}
-		return Math.min(max, LATE_HISTORY_FRAMES / (double) SAMPLE_RATE);
-	}
-
-	private record SignalKey(float[] signal, int delayFrames) {
-	}
-
-	private record SourceSpec(float[] signal, int delayFrames, float gain,
-							  float[] position) {
-	}
-
-	private record Mix(List<SourceSpec> sources, boolean limiterEngaged) {
-	}
-
-	/**
-	 * Builds one source spec per direct speaker, early reflection and wet
-	 * point, with the input signal already delayed and filtered.
-	 */
-	private static Mix buildMix(IrAcousticSnapshot snapshot, float[] sweep,
-								int totalFrames) {
-		return buildMix(snapshot, sweep, totalFrames, false);
-	}
-
-	/**
-	 * @param levelNeutral when true, bypass master volume/mute and the limiter
-	 *                     so the render is a pure pre-volume level comparison
-	 */
-	private static Mix buildMix(IrAcousticSnapshot snapshot, float[] sweep,
-								int totalFrames, boolean levelNeutral) {
-		float volume = levelNeutral ? 1.0f : masterVolume(snapshot);
-		float fixed = CinemaAudioEngine.OUTPUT_BASE_GAIN;
-		Map<Object, float[]> cache = new IdentityHashMap<>();
-		List<SourceSpec> direct = new ArrayList<>();
-		int directCount = snapshot.directSourceCount();
-		int delayFallbacks = 0;
-		for (int i = 0; i < directCount; i++) {
-			float[] position = snapshot.positions()[i];
-			float gain = gainAt(snapshot.gains(), i, 1.0f)
-				* gainAt(snapshot.occlusionGains(), i, 1.0f);
-			double distance = Math.max(AirAbsorption.REFERENCE_DISTANCE_METERS,
-				AcousticScale.blocksToMeters(radius(position)));
-			gain = (float) (gain / distance);
-			float[] taps = null;
-			if (snapshot.directRir() != null
-				&& i < snapshot.directRir().channels()) {
-				taps = snapshot.directRir().samples()[i];
-			} else {
-				taps = filterAt(snapshot.filters(), i).taps();
-			}
-			int delay = delayFrames(snapshot.delays(), i);
-			if (delay == 0) {
-				// A stale direct publish can leave every delay at zero, which
-				// makes all speakers play the sweep at t=0 and sum coherently.
-				// Fall back to the geometric flight time so the export still
-				// reflects the speaker layout.
-				int geometric = (int) Math.round(distance
-					/ DirectPropagationDelay.SPEED_OF_SOUND * SAMPLE_RATE);
-				if (geometric > 0) {
-					delay = geometric;
-					delayFallbacks++;
-				}
-			}
-			direct.add(new SourceSpec(
-				filtered(sweep, taps, cache), delay, gain, position));
-		}
-		if (delayFallbacks > 0) {
-			CinemaLog.warn(CinemaLog.AUDIO,
-				"cinema_ir: {} direct source(s) had a zero delay; used "
-					+ "geometric flight time", delayFallbacks);
-		}
-
-		List<SourceSpec> reflections = new ArrayList<>();
-		for (ReflectionSource reflection : snapshot.reflections()) {
-			if (reflection == null || reflection.gain() <= 0.0f) {
-				continue;
-			}
-			MinimumPhaseFir filter = reflection.filter();
-			reflections.add(new SourceSpec(
-				filtered(sweep, filter == null ? null : filter.taps(), cache),
-				(int) Math.round(reflection.delaySeconds() * SAMPLE_RATE),
-				reflection.gain(),
-				new float[]{reflection.x(), reflection.y(), reflection.z()}));
-		}
-
-		List<SourceSpec> wet = buildWetSources(snapshot, sweep, totalFrames);
-		if (snapshot.r3LowEnabled() && snapshot.lowRir() != null) {
-			direct = applyLowCrossover(snapshot, sweep, direct, totalFrames, cache);
-			wet = highPassWet(snapshot, wet, totalFrames);
-		}
-		// The unified matrix is level-calibrated by its tap bake; only the
-		// legacy discrete bus inherits the wetGainDb trim.
-		double wetGainDb = snapshot.lateMatrix() != null
-			? snapshot.lateMatrixGainDb() : snapshot.wetGainDb();
-		float wetTrim = snapshot.wetEnabled()
-			? (float) Math.pow(10.0, wetGainDb / 20.0) : 0.0f;
-		float wetScene = wetTrim * fixed;
-
-		// Static limiter: the capture must stay linear, so apply the engine's
-		// predicted-peak rule once instead of a moving gain. The limiter sees
-		// the fixed-gain scene (times unity or the boost), while the receiver
-		// volume is applied after it, matching the live gain staging.
-		float limiter = 1.0f;
-		if (!levelNeutral && snapshot.limiterEnabled()) {
-			float predictedPeak = predictedPeak(snapshot, direct, wet, fixed,
-				wetScene);
-			limiter = OutputLimiter.gainFor(
-				predictedPeak * Math.max(1.0f, volume),
-				snapshot.limiterCeilingDb());
-		}
-		float directGain = fixed * volume * limiter;
-		float wetGain = wetScene * volume * limiter;
-
-		List<SourceSpec> sources = new ArrayList<>(direct.size()
-			+ reflections.size() + wet.size());
-		for (SourceSpec spec : direct) {
-			sources.add(new SourceSpec(spec.signal(), spec.delayFrames(),
-				spec.gain() * directGain, spec.position()));
-		}
-		for (SourceSpec spec : reflections) {
-			sources.add(new SourceSpec(spec.signal(), spec.delayFrames(),
-				spec.gain() * directGain, spec.position()));
-		}
-		for (SourceSpec spec : wet) {
-			sources.add(new SourceSpec(spec.signal(), spec.delayFrames(),
-				spec.gain() * wetGain, spec.position()));
-		}
-		return new Mix(sources, limiter < 0.9999f);
-	}
-
-	private static float masterVolume(IrAcousticSnapshot snapshot) {
-		float volume = Float.isFinite(snapshot.masterGain())
-			? Math.max(0.0f, Math.min((float) MAX_MASTER_GAIN,
-				snapshot.masterGain())) : 1.0f;
-		return snapshot.masterMuted() ? 0.0f : volume;
-	}
-
-	private static float gainAt(float[] values, int index, float fallback) {
-		return values != null && index < values.length
-			&& Float.isFinite(values[index]) ? values[index] : fallback;
-	}
-
-	private static MinimumPhaseFir filterAt(MinimumPhaseFir[] filters,
-											int index) {
-		return filters != null && index < filters.length ? filters[index]
-			: MinimumPhaseFir.FLAT;
-	}
-
-	private static int delayFrames(float[] delays, int index) {
-		float seconds = delays != null && index < delays.length
-			&& Float.isFinite(delays[index]) ? delays[index] : 0.0f;
-		return (int) Math.round(Math.max(0.0, seconds) * SAMPLE_RATE);
-	}
-
-	private static double radius(float[] position) {
-		if (position == null || position.length < 3) {
-			return 0.0;
-		}
-		return Math.sqrt(position[0] * position[0]
-			+ position[1] * position[1] + position[2] * position[2]);
-	}
-
-	private static float predictedPeak(IrAcousticSnapshot snapshot,
-									   List<SourceSpec> direct,
-									   List<SourceSpec> wet,
-									   float masterBase, float wetGain) {
-		float[] channelPeaks = new float[LateReflectionBus.CHANNELS];
-		for (int i = 0; i < direct.size(); i++) {
-			SourceSpec spec = direct.get(i);
-			int channel = i < snapshot.sourceChannels().length
-				? snapshot.sourceChannels()[i] : i % LateReflectionBus.CHANNELS;
-			channel = Math.max(0, Math.min(LateReflectionBus.CHANNELS - 1,
-				channel));
-			channelPeaks[channel] += IrSweep.peakAmplitude(spec.signal())
-				* spec.gain() * masterBase;
-		}
-		float wetSum = 0.0f;
-		for (SourceSpec spec : wet) {
-			wetSum += IrSweep.peakAmplitude(spec.signal()) * wetGain;
-		}
-		float predicted = wetSum;
-		for (float peak : channelPeaks) {
-			predicted = Math.max(predicted, peak + wetSum);
-		}
-		return predicted;
-	}
-
-	/**
-	 * Runs the real late-reflection bus over the sweep so delays, damping,
-	 * material filters and VBAP weights match playback, then turns each wet
-	 * point into one OpenAL source at unity wet trim.
-	 */
-	private static List<SourceSpec> buildWetSources(IrAcousticSnapshot snapshot,
-													float[] sweep,
-													int totalFrames) {
-		if (snapshot.lateMatrix() != null) {
-			return buildMatrixWetSources(snapshot, sweep, totalFrames);
-		}
-		int count = Math.min(snapshot.wetPointCount(),
-			LateReflectionBus.MAX_OUTPUT_CHANNELS);
-		if (count <= 0 || snapshot.lateTaps().isEmpty()) {
-			return List.of();
-		}
-		LateReflectionBus bus = new LateReflectionBus(SAMPLE_RATE,
-			LATE_HISTORY_FRAMES, CinemaAudioEngine.LATE_BUS_MAX_TAPS, 0.0);
-		bus.setOutputCount(count);
-		bus.setTaps(snapshot.lateTaps(), snapshot.lateMaxDelaySeconds(),
-			snapshot.lateMinGain());
-		if (bus.tapCount() == 0) {
-			return List.of();
-		}
-		float[][] input = new float[LateReflectionBus.CHANNELS][BLOCK_FRAMES];
-		float[][] output = new float[count][BLOCK_FRAMES];
-		float[][] wet = new float[count][totalFrames];
-		for (int offset = 0; offset < totalFrames; offset += BLOCK_FRAMES) {
-			int frames = Math.min(BLOCK_FRAMES, totalFrames - offset);
-			for (int channel = 0; channel < LateReflectionBus.CHANNELS;
-				 channel++) {
-				float[] row = input[channel];
-				for (int i = 0; i < frames; i++) {
-					int index = offset + i;
-					row[i] = index < sweep.length ? sweep[index] : 0.0f;
-				}
-			}
-			bus.process(input, frames, output);
-			for (int point = 0; point < count; point++) {
-				System.arraycopy(output[point], 0, wet[point], offset, frames);
+			double length = snapshot.lowRir().lengthSeconds();
+			if (Double.isFinite(length)) {
+				max = Math.max(max, length);
 			}
 		}
-		return wetSources(snapshot, wet);
-	}
-
-	/** Renders the live R2 6 x N matrix (includes R4 bands and continuous tail). */
-	private static List<SourceSpec> buildMatrixWetSources(
-		IrAcousticSnapshot snapshot, float[] sweep, int totalFrames) {
-		LegacyTapBaker.BakedMatrix matrix = snapshot.lateMatrix();
-		int count = Math.min(snapshot.wetPointCount(),
-			matrix.outputChannels());
-		if (count <= 0 || matrix.inputChannels() <= 0) {
-			return List.of();
-		}
-		if (matrix.sampleRate() != SAMPLE_RATE) {
-			return List.of();
-		}
-		MatrixPartitionedConvolver convolver =
-			new MatrixPartitionedConvolver(matrix.inputChannels(),
-				matrix.outputChannels(), SAMPLE_RATE, BLOCK_FRAMES,
-				matrix.lengthSeconds());
-		convolver.swap(convolver.prepare(matrix));
-		float[][] input = new float[matrix.inputChannels()][BLOCK_FRAMES];
-		float[][] output = new float[matrix.outputChannels()][BLOCK_FRAMES];
-		float[][] wet = new float[count][totalFrames];
-		for (int offset = 0; offset < totalFrames; offset += BLOCK_FRAMES) {
-			int frames = Math.min(BLOCK_FRAMES, totalFrames - offset);
-			for (int channel = 0; channel < matrix.inputChannels(); channel++) {
-				float[] row = input[channel];
-				for (int i = 0; i < frames; i++) {
-					int index = offset + i;
-					row[i] = index < sweep.length ? sweep[index] : 0.0f;
-				}
-			}
-			convolver.processBlock(input, frames, output);
-			for (int point = 0; point < count; point++) {
-				System.arraycopy(output[point], 0, wet[point], offset, frames);
-			}
-		}
-		return wetSources(snapshot, wet);
-	}
-
-	private static List<SourceSpec> wetSources(IrAcousticSnapshot snapshot,
-											   float[][] wet) {
-		int count = wet.length;
-		Biquad lfe = Biquad.lowPass(WET_LFE_LOWPASS_HZ, Biquad.DEFAULT_Q,
-			SAMPLE_RATE);
-		for (int index : snapshot.wetLfeIndices()) {
-			if (index >= 0 && index < count) {
-				applyBiquad(wet[index], lfe);
-			}
-		}
-		List<SourceSpec> sources = new ArrayList<>(count);
-		for (int point = 0; point < count; point++) {
-			float[] position = point < snapshot.wetPositions().length
-				? snapshot.wetPositions()[point] : new float[3];
-			sources.add(new SourceSpec(wet[point], 0, 1.0f, position));
-		}
-		return sources;
-	}
-
-	private static List<SourceSpec> applyLowCrossover(
-		IrAcousticSnapshot snapshot, float[] sweep, List<SourceSpec> direct,
-		int totalFrames, Map<Object, float[]> cache) {
-		int count = direct.size();
-		if (count == 0) {
-			return direct;
-		}
-		float[][] signals = new float[count][totalFrames];
-		for (int i = 0; i < count; i++) {
-			float[] source = direct.get(i).signal();
-			System.arraycopy(source, 0, signals[i], 0,
-				Math.min(source.length, totalFrames));
-		}
-		Lr4Crossover crossover = new Lr4Crossover(count, SAMPLE_RATE,
-			snapshot.r3CrossoverHz());
-		float[][] low = new float[count][totalFrames];
-		float[][] high = new float[count][totalFrames];
-		crossover.split(signals, totalFrames, low, high);
-		SpatialRir lowRir = snapshot.lowRir();
-		float lowGain = snapshot.lowGain();
-		float[][] lowSignals = new float[count][totalFrames];
-		int lowCount = Math.min(count, lowRir.channels());
-		for (int i = 0; i < lowCount; i++) {
-			float[] lowSignal = filtered(sweep, lowRir.samples()[i], cache);
-			System.arraycopy(lowSignal, 0, lowSignals[i], 0,
-				Math.min(lowSignal.length, totalFrames));
-		}
-		// The ARD RIR is modal, not a brick-wall low-pass. Match the live
-		// engine: low-pass the R3 signal with the same LR4 branch before it
-		// meets the high-passed direct path at the crossover.
-		Lr4Crossover lowCrossover = new Lr4Crossover(count, SAMPLE_RATE,
-			snapshot.r3CrossoverHz());
-		float[][] lowPass = new float[count][totalFrames];
-		float[][] lowDiscard = new float[count][totalFrames];
-		lowCrossover.split(lowSignals, totalFrames, lowPass, lowDiscard);
-		for (int i = 0; i < count; i++) {
-			for (int n = 0; n < totalFrames; n++) {
-				high[i][n] += lowPass[i][n] * lowGain;
-			}
-			SourceSpec spec = direct.get(i);
-			direct.set(i, new SourceSpec(high[i], spec.delayFrames(),
-				spec.gain(), spec.position()));
-		}
-		return direct;
-	}
-
-	private static List<SourceSpec> highPassWet(IrAcousticSnapshot snapshot,
-												List<SourceSpec> wet,
-												int totalFrames) {
-		int count = wet.size();
-		if (count == 0) {
-			return wet;
-		}
-		float[][] signals = new float[count][totalFrames];
-		for (int i = 0; i < count; i++) {
-			float[] source = wet.get(i).signal();
-			System.arraycopy(source, 0, signals[i], 0,
-				Math.min(source.length, totalFrames));
-		}
-		Lr4Crossover crossover = new Lr4Crossover(count, SAMPLE_RATE,
-			snapshot.r3CrossoverHz());
-		float[][] low = new float[count][totalFrames];
-		float[][] high = new float[count][totalFrames];
-		crossover.split(signals, totalFrames, low, high);
-		List<SourceSpec> result = new ArrayList<>(count);
-		for (int i = 0; i < count; i++) {
-			SourceSpec spec = wet.get(i);
-			result.add(new SourceSpec(high[i], spec.delayFrames(),
-				spec.gain(), spec.position()));
-		}
-		return result;
-	}
-
-	private static void applyBiquad(float[] samples, Biquad filter) {
-		double state1 = 0.0;
-		double state2 = 0.0;
-		for (int i = 0; i < samples.length; i++) {
-			double input = samples[i];
-			double output = filter.b0() * input + state1;
-			state1 = filter.b1() * input - filter.a1() * output + state2;
-			state2 = filter.b2() * input - filter.a2() * output;
-			samples[i] = (float) output;
-		}
-	}
-
-	/** Convolves the sweep with a measurement FIR, cached per taps instance. */
-	private static float[] filtered(float[] sweep, float[] taps,
-									Map<Object, float[]> cache) {
-		if (taps == null || taps.length <= 1) {
-			return sweep;
-		}
-		float[] cached = cache.get(taps);
-		if (cached != null) {
-			return cached;
-		}
-		int size = IrFft.nextPowerOfTwo(sweep.length + taps.length);
-		double[] ar = new double[size];
-		double[] ai = new double[size];
-		double[] br = new double[size];
-		double[] bi = new double[size];
-		for (int i = 0; i < sweep.length; i++) {
-			ar[i] = sweep[i];
-		}
-		for (int i = 0; i < taps.length; i++) {
-			br[i] = taps[i];
-		}
-		IrFft.transform(ar, ai, false);
-		IrFft.transform(br, bi, false);
-		for (int i = 0; i < size; i++) {
-			double re = ar[i] * br[i] - ai[i] * bi[i];
-			double im = ar[i] * bi[i] + ai[i] * br[i];
-			ar[i] = re;
-			ai[i] = im;
-		}
-		IrFft.transform(ar, ai, true);
-		float[] out = new float[sweep.length + taps.length - 1];
-		for (int i = 0; i < out.length; i++) {
-			out[i] = (float) ar[i];
-		}
-		cache.put(taps, out);
-		return out;
+		return max;
 	}
 
 	/** One private loopback device + context with the uploaded source mix. */
@@ -862,9 +422,10 @@ public final class LoopbackIrEngine {
 			AL10.alDistanceModel(AL10.AL_NONE);
 		}
 
-		private float[] render(List<SourceSpec> specs, int totalFrames) {
+		private float[] render(LoopbackMixPlan.Opened opened, int totalFrames) {
+			List<LoopbackMixPlan.Source> specs = opened.sources();
 			int limit = ALC10.alcGetInteger(device, ALC11.ALC_MONO_SOURCES);
-			List<SourceSpec> used = specs;
+			List<LoopbackMixPlan.Source> used = specs;
 			if (limit > 0 && specs.size() > limit) {
 				used = new ArrayList<>(specs.subList(0, limit));
 				note = "source limit " + limit + " truncated "
@@ -873,37 +434,8 @@ public final class LoopbackIrEngine {
 					"cinema_ir: loopback source limit {} truncated {} sources",
 					limit, specs.size() - limit);
 			}
-			Map<SignalKey, Integer> bufferCache = new HashMap<>();
-			if (floatSources) {
-				FloatBuffer pcm = BufferUtils.createFloatBuffer(totalFrames);
-				for (SourceSpec spec : used) {
-					SignalKey key = new SignalKey(spec.signal(),
-						spec.delayFrames());
-					if (!bufferCache.containsKey(key)) {
-						int buffer = uploadFloat(pcm, key, totalFrames);
-						bufferCache.put(key, buffer);
-						buffers.add(buffer);
-					}
-				}
-			} else {
-				ShortBuffer pcm = BufferUtils.createShortBuffer(totalFrames);
-				for (SourceSpec spec : used) {
-					SignalKey key = new SignalKey(spec.signal(),
-						spec.delayFrames());
-					if (!bufferCache.containsKey(key)) {
-						int buffer = uploadShort(pcm, key, totalFrames);
-						bufferCache.put(key, buffer);
-						buffers.add(buffer);
-					}
-				}
-			}
-			for (SourceSpec spec : used) {
-				SignalKey key = new SignalKey(spec.signal(),
-					spec.delayFrames());
-				Integer buffer = bufferCache.get(key);
-				if (buffer == null) {
-					continue;
-				}
+			List<StreamSource> states = new ArrayList<>(used.size());
+			for (LoopbackMixPlan.Source spec : used) {
 				int source = alGenSources();
 				if (source == 0) {
 					continue;
@@ -916,77 +448,153 @@ public final class LoopbackIrEngine {
 					(float) AcousticScale.blocksToMeters(spec.position()[0]),
 					(float) AcousticScale.blocksToMeters(spec.position()[1]),
 					(float) AcousticScale.blocksToMeters(spec.position()[2]));
-				alSourcei(source, AL_BUFFER, buffer);
 				alSourcef(source, AL_GAIN, spec.gain());
+				int first = alGenBuffers();
+				int second = alGenBuffers();
+				if (first == 0 || second == 0) {
+					if (first != 0) {
+						buffers.add(first);
+					}
+					if (second != 0) {
+						buffers.add(second);
+					}
+					continue;
+				}
+				buffers.add(first);
+				buffers.add(second);
+				states.add(new StreamSource(source, first, second,
+					new LoopbackMixPlan.DelayedSignal(spec.signal(),
+						spec.delayFrames())));
 			}
-			sourceCount = sources.size();
-			if (sources.isEmpty()) {
+			sourceCount = states.size();
+			if (states.isEmpty()) {
 				return new float[totalFrames];
 			}
-			for (int source : sources) {
-				alSourcePlay(source);
+			int blocks = (totalFrames + BLOCK_FRAMES - 1) / BLOCK_FRAMES;
+			IntBuffer unqueue = BufferUtils.createIntBuffer(1);
+			if (floatSources) {
+				FloatBuffer pcm = BufferUtils.createFloatBuffer(BLOCK_FRAMES);
+				for (int block = 0; block < 2; block++) {
+					for (StreamSource state : states) {
+						int buffer = block == 0 ? state.first : state.second;
+						queueBlock(state.source, buffer, state.signal, block,
+							blocks, pcm, null);
+					}
+				}
+				for (StreamSource state : states) {
+					alSourcePlay(state.source);
+				}
+				float[] mono = new float[totalFrames];
+				float[] frame = new float[BLOCK_FRAMES * OUTPUT_CHANNELS];
+				for (int block = 0; block < blocks; block++) {
+					int offset = block * BLOCK_FRAMES;
+					SOFTLoopback.alcRenderSamplesSOFT(device, frame,
+						BLOCK_FRAMES);
+					float[] downmixed = IrSweep.downmixStereo(frame,
+						BLOCK_FRAMES);
+					int frames = Math.min(BLOCK_FRAMES, totalFrames - offset);
+					System.arraycopy(downmixed, 0, mono, offset, frames);
+					int nextBlock = block + 2;
+					if (nextBlock < blocks) {
+						refillBlock(states, nextBlock, blocks, unqueue, pcm,
+							null);
+					}
+				}
+				return mono;
+			}
+			ShortBuffer pcm = BufferUtils.createShortBuffer(BLOCK_FRAMES);
+			for (int block = 0; block < 2; block++) {
+				for (StreamSource state : states) {
+					int buffer = block == 0 ? state.first : state.second;
+					queueBlock(state.source, buffer, state.signal, block,
+						blocks, null, pcm);
+				}
+			}
+			for (StreamSource state : states) {
+				alSourcePlay(state.source);
 			}
 			float[] mono = new float[totalFrames];
-			if (floatCapture) {
-				float[] frame = new float[BLOCK_FRAMES * OUTPUT_CHANNELS];
-				for (int offset = 0; offset < totalFrames;
-					 offset += BLOCK_FRAMES) {
-					SOFTLoopback.alcRenderSamplesSOFT(device, frame,
-						BLOCK_FRAMES);
-					float[] block = IrSweep.downmixStereo(frame, BLOCK_FRAMES);
-					int frames = Math.min(BLOCK_FRAMES, totalFrames - offset);
-					System.arraycopy(block, 0, mono, offset, frames);
-				}
-			} else {
-				short[] frame = new short[BLOCK_FRAMES * OUTPUT_CHANNELS];
-				for (int offset = 0; offset < totalFrames;
-					 offset += BLOCK_FRAMES) {
-					SOFTLoopback.alcRenderSamplesSOFT(device, frame,
-						BLOCK_FRAMES);
-					float[] block = IrSweep.downmixStereo(frame, BLOCK_FRAMES);
-					int frames = Math.min(BLOCK_FRAMES, totalFrames - offset);
-					System.arraycopy(block, 0, mono, offset, frames);
+			short[] frame = new short[BLOCK_FRAMES * OUTPUT_CHANNELS];
+			for (int block = 0; block < blocks; block++) {
+				int offset = block * BLOCK_FRAMES;
+				SOFTLoopback.alcRenderSamplesSOFT(device, frame,
+					BLOCK_FRAMES);
+				float[] downmixed = IrSweep.downmixStereo(frame,
+					BLOCK_FRAMES);
+				int frames = Math.min(BLOCK_FRAMES, totalFrames - offset);
+				System.arraycopy(downmixed, 0, mono, offset, frames);
+				int nextBlock = block + 2;
+				if (nextBlock < blocks) {
+					refillBlock(states, nextBlock, blocks, unqueue, null, pcm);
 				}
 			}
 			return mono;
 		}
 
-		private int uploadShort(ShortBuffer pcm, SignalKey key,
-								int totalFrames) {
-			pcm.clear();
-			float[] signal = key.signal();
-			int delay = key.delayFrames();
-			for (int i = 0; i < totalFrames; i++) {
-				int index = i - delay;
-				double value = index >= 0 && index < signal.length
-					? signal[index] : 0.0;
-				value = Math.max(-1.0, Math.min(1.0, value));
-				pcm.put((short) Math.round(value * 32767.0));
+		private void refillBlock(List<StreamSource> states, int block,
+								 int blocks, IntBuffer unqueue,
+								 FloatBuffer floatPcm, ShortBuffer shortPcm) {
+			for (StreamSource state : states) {
+				int processed = AL10.alGetSourcei(state.source,
+					AL10.AL_BUFFERS_PROCESSED);
+				int buffer;
+				if (processed > 0) {
+					unqueue.clear();
+					AL10.alSourceUnqueueBuffers(state.source, unqueue);
+					buffer = unqueue.get(0);
+				} else {
+					buffer = alGenBuffers();
+					if (buffer == 0) {
+						continue;
+					}
+					buffers.add(buffer);
+				}
+				queueBlock(state.source, buffer, state.signal, block, blocks,
+					floatPcm, shortPcm);
 			}
-			pcm.flip();
-			int buffer = alGenBuffers();
-			alBufferData(buffer, AL_FORMAT_MONO16, pcm, SAMPLE_RATE);
-			return buffer;
 		}
 
-		private int uploadFloat(FloatBuffer pcm, SignalKey key,
-								int totalFrames) {
-			pcm.clear();
-			float[] signal = key.signal();
-			int delay = key.delayFrames();
-			for (int i = 0; i < totalFrames; i++) {
-				int index = i - delay;
-				float value = index >= 0 && index < signal.length
-					? signal[index] : 0.0f;
-				pcm.put(Math.max(-1.0f, Math.min(1.0f, value)));
+		private void queueBlock(int source, int buffer,
+								LoopbackMixPlan.DelayedSignal signal,
+								int block, int blocks, FloatBuffer floatPcm,
+								ShortBuffer shortPcm) {
+			float[] samples = block < blocks ? signal.block(block) : null;
+			if (floatSources) {
+				floatPcm.clear();
+				for (int i = 0; i < BLOCK_FRAMES; i++) {
+					float value = samples == null ? 0.0f : samples[i];
+					floatPcm.put(Math.max(-1.0f, Math.min(1.0f, value)));
+				}
+				floatPcm.flip();
+				alBufferData(buffer, EXTFloat32.AL_FORMAT_MONO_FLOAT32,
+					floatPcm, SAMPLE_RATE);
+			} else {
+				shortPcm.clear();
+				for (int i = 0; i < BLOCK_FRAMES; i++) {
+					double value = samples == null ? 0.0 : samples[i];
+					value = Math.max(-1.0, Math.min(1.0, value));
+					shortPcm.put((short) Math.round(value * 32767.0));
+				}
+				shortPcm.flip();
+				alBufferData(buffer, AL_FORMAT_MONO16, shortPcm, SAMPLE_RATE);
 			}
-			pcm.flip();
-			int buffer = alGenBuffers();
-			alBufferData(buffer, EXTFloat32.AL_FORMAT_MONO_FLOAT32, pcm,
-				SAMPLE_RATE);
-			return buffer;
+			AL10.alSourceQueueBuffers(source, buffer);
 		}
 
+		private static final class StreamSource {
+			private final int source;
+			private final int first;
+			private final int second;
+			private final LoopbackMixPlan.DelayedSignal signal;
+
+			private StreamSource(int source, int first, int second,
+								 LoopbackMixPlan.DelayedSignal signal) {
+				this.source = source;
+				this.first = first;
+				this.second = second;
+				this.signal = signal;
+			}
+		}
 		private int sourceCount() {
 			return sourceCount;
 		}

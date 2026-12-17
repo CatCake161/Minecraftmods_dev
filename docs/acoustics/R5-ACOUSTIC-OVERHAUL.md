@@ -74,10 +74,11 @@ available as fallbacks until each replacement passes parity and in-game A/B.
 - `ArdBoxModel` ports the Python/CUDA single-box modal model with open
   interface faces.
 - `ArdMultiBoxCudaSolver` runs the validated per-step GPU interface kernels
-  with dynamic shared memory; `ard_multibox.ptx` was rebuilt with the 13.4
-  compiler for the installed driver. Plans whose interface shared-memory
-  requirement exceeds the device limit are rejected before launch instead of
-  destroying the ARD context.
+  with dynamic shared memory; the ARD PTX files (`ard_step`, `ard_chunk`,
+  `ard_multibox`) now target portable `sm_75` PTX (generated with NVRTC 12.8
+  `compute_75`), so they load on pre-Blackwell GPUs as well as sm_120. Plans
+  whose interface shared-memory requirement exceeds the device limit are
+  rejected before launch instead of destroying the ARD context.
 - `ArdMultiBoxWaveRirSolver` solves the low set at 4 kHz, normalizes the set
   to `NATIVE_PEAK`, and linearly resamples to 48 kHz for the R3 path.
 - `/cinema_rir low ard` uses multibox only when the plan has more than one

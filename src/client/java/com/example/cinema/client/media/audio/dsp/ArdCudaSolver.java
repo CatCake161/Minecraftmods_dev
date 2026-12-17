@@ -50,37 +50,59 @@ public final class ArdCudaSolver {
 			if (tried) {
 				return ready;
 			}
-			tried = true;
+			CudaContext.CudaDriver cuda = null;
+			Pointer created = null;
+			boolean success = false;
 			try {
 				if (!CudaContext.ensureInitialized()) {
 					return false;
 				}
-				driver = CudaContext.driver();
+				cuda = CudaContext.driver();
 				IntByReference device = new IntByReference();
-				CudaContext.check(driver.cuDeviceGet(device, 0),
+				CudaContext.check(cuda.cuDeviceGet(device, 0),
 					"cuDeviceGet(ard)");
 				PointerByReference ctx = new PointerByReference();
-				CudaContext.check(driver.cuCtxCreateV2(ctx, 0,
+				CudaContext.check(cuda.cuCtxCreateV2(ctx, 0,
 					device.getValue()), "cuCtxCreate(ard)");
-				driver.cuCtxSetCurrent(ctx.getValue());
+				created = ctx.getValue();
+				cuda.cuCtxSetCurrent(created);
 				Memory ptx = loadPtx();
 				PointerByReference module = new PointerByReference();
-				CudaContext.check(driver.cuModuleLoadData(module, ptx),
+				CudaContext.check(cuda.cuModuleLoadData(module, ptx),
 					"cuModuleLoadData(ard)");
 				PointerByReference fn = new PointerByReference();
-				CudaContext.check(driver.cuModuleGetFunction(fn,
+				CudaContext.check(cuda.cuModuleGetFunction(fn,
 					module.getValue(), "ardStepChunk"), "ardStepChunk");
-				context = ctx.getValue();
+				driver = cuda;
+				context = created;
 				function = fn.getValue();
-				driver.cuCtxSetCurrent(null);
 				ready = true;
+				tried = true;
 				CinemaLog.info(CinemaLog.AUDIO, "CUDA ARD context ready");
+				success = true;
+				return true;
 			} catch (Throwable t) {
 				ready = false;
+				tried = false;
+				context = null;
+				function = null;
+				driver = null;
 				CinemaLog.warn(CinemaLog.AUDIO,
 					"CUDA ARD unavailable: {}", t.toString());
+				return false;
+			} finally {
+				if (created != null) {
+					if (success) {
+						try {
+							cuda.cuCtxSetCurrent(null);
+						} catch (Throwable ignored) {
+							// The context stays usable; render sets it.
+						}
+					} else {
+						CudaContext.destroyContextQuietly(cuda, created);
+					}
+				}
 			}
-			return ready;
 		}
 	}
 
@@ -102,54 +124,70 @@ public final class ArdCudaSolver {
 			throw new IllegalStateException("CUDA ARD unavailable");
 		}
 		GPU.lock();
+		CudaContext.CudaDriver cuda = driver;
+		Pointer ctx = context;
 		boolean ok = false;
 		try {
-			CudaContext.check(driver.cuCtxSetCurrent(context),
+			CudaContext.check(cuda.cuCtxSetCurrent(ctx),
 				"cuCtxSetCurrent(ard)");
 			float[] result = run(input, n);
 			ok = true;
 			return result;
 		} finally {
-			if (!ok) {
-				// The context is sticky after an illegal access; drop it so the
-				// next solve starts from a clean context.
-				try {
-					driver.cuCtxSetCurrent(null);
-					driver.cuCtxDestroyV2(context);
-				} catch (Throwable ignored) {
-					// Keep the original failure.
+			try {
+				if (!ok) {
+					// The context is sticky after an illegal access; drop it so the
+					// next solve starts from a clean context.
+					CudaContext.destroyContextQuietly(cuda, ctx);
+					synchronized (INIT) {
+						context = null;
+						function = null;
+						driver = null;
+						tried = false;
+						ready = false;
+					}
+				} else if (cuda != null) {
+					try {
+						cuda.cuCtxSetCurrent(null);
+					} catch (Throwable ignored) {
+						// Best-effort context detach.
+					}
 				}
-				synchronized (INIT) {
-					context = null;
-					function = null;
-					tried = false;
-					ready = false;
-				}
-			} else {
-				driver.cuCtxSetCurrent(null);
+			} finally {
+				GPU.unlock();
 			}
-			GPU.unlock();
 		}
 	}
 
 	private static float[] run(Input input, int n) {
-		long p = upload(new float[n]);
-		long v = upload(new float[n]);
-		long a = upload(input.a);
-		long b = upload(input.b);
-		long d = upload(input.d);
-		long e = upload(input.e);
-		long fp = upload(input.forceP);
-		long fv = upload(input.forceV);
-		long psi = upload(input.psiR);
-		LongByReference out = new LongByReference();
-		CudaContext.check(driver.cuMemAllocV2(out, input.steps * 4L),
-			"cuMemAlloc(out)");
-		Memory zeroOut = new Memory(input.steps * 4L);
-		zeroOut.clear();
-		CudaContext.check(driver.cuMemcpyHtoDV2(out.getValue(), zeroOut,
-			input.steps * 4L), "cuMemcpyHtoD(out)");
+		long p = 0;
+		long v = 0;
+		long a = 0;
+		long b = 0;
+		long d = 0;
+		long e = 0;
+		long fp = 0;
+		long fv = 0;
+		long psi = 0;
+		long out = 0;
 		try {
+			p = upload(new float[n]);
+			v = upload(new float[n]);
+			a = upload(input.a);
+			b = upload(input.b);
+			d = upload(input.d);
+			e = upload(input.e);
+			fp = upload(input.forceP);
+			fv = upload(input.forceV);
+			psi = upload(input.psiR);
+			LongByReference outRef = new LongByReference();
+			CudaContext.check(driver.cuMemAllocV2(outRef, input.steps * 4L),
+				"cuMemAlloc(out)");
+			out = outRef.getValue();
+			Memory zeroOut = new Memory(input.steps * 4L);
+			zeroOut.clear();
+			CudaContext.check(driver.cuMemcpyHtoDV2(out, zeroOut,
+				input.steps * 4L), "cuMemcpyHtoD(out)");
 			Memory pArg = pointerArg(p);
 			Memory vArg = pointerArg(v);
 			Memory aArg = pointerArg(a);
@@ -159,7 +197,7 @@ public final class ArdCudaSolver {
 			Memory fpArg = pointerArg(fp);
 			Memory fvArg = pointerArg(fv);
 			Memory psiArg = pointerArg(psi);
-			Memory outArg = pointerArg(out.getValue());
+			Memory outArg = pointerArg(out);
 			Memory nArg = new Memory(4);
 			Memory dtArg = new Memory(4);
 			Memory tauArg = new Memory(4);
@@ -199,21 +237,21 @@ public final class ArdCudaSolver {
 			Reference.reachabilityFence(params);
 			float[] result = new float[input.steps];
 			Memory host = new Memory(input.steps * 4L);
-			CudaContext.check(driver.cuMemcpyDtoHV2(host, out.getValue(),
+			CudaContext.check(driver.cuMemcpyDtoHV2(host, out,
 				input.steps * 4L), "cuMemcpyDtoH(ard)");
 			host.read(0, result, 0, input.steps);
 			return result;
 		} finally {
-			driver.cuMemFreeV2(p);
-			driver.cuMemFreeV2(v);
-			driver.cuMemFreeV2(a);
-			driver.cuMemFreeV2(b);
-			driver.cuMemFreeV2(d);
-			driver.cuMemFreeV2(e);
-			driver.cuMemFreeV2(fp);
-			driver.cuMemFreeV2(fv);
-			driver.cuMemFreeV2(psi);
-			driver.cuMemFreeV2(out.getValue());
+			CudaContext.freeQuietly(driver, p);
+			CudaContext.freeQuietly(driver, v);
+			CudaContext.freeQuietly(driver, a);
+			CudaContext.freeQuietly(driver, b);
+			CudaContext.freeQuietly(driver, d);
+			CudaContext.freeQuietly(driver, e);
+			CudaContext.freeQuietly(driver, fp);
+			CudaContext.freeQuietly(driver, fv);
+			CudaContext.freeQuietly(driver, psi);
+			CudaContext.freeQuietly(driver, out);
 		}
 	}
 
@@ -224,9 +262,15 @@ public final class ArdCudaSolver {
 		LongByReference device = new LongByReference();
 		CudaContext.check(driver.cuMemAllocV2(device, bytes),
 			"cuMemAlloc(ard)");
-		CudaContext.check(driver.cuMemcpyHtoDV2(device.getValue(), host, bytes),
-			"cuMemcpyHtoD(ard)");
-		return device.getValue();
+		long pointer = device.getValue();
+		try {
+			CudaContext.check(driver.cuMemcpyHtoDV2(pointer, host, bytes),
+				"cuMemcpyHtoD(ard)");
+			return pointer;
+		} catch (RuntimeException | Error t) {
+			CudaContext.freeQuietly(driver, pointer);
+			throw t;
+		}
 	}
 
 	private static Memory pointerArg(long value) {

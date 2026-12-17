@@ -66,6 +66,7 @@ public final class ClientIrCommand {
 				"cinema_ir: a measurement is already running"));
 			return 0;
 		}
+		boolean started = false;
 		try {
 			AvReceiverPlayback playback = nearestPlayback();
 			if (playback == null) {
@@ -110,6 +111,7 @@ public final class ClientIrCommand {
 				"cinema-ir-measure");
 			worker.setDaemon(true);
 			worker.start();
+			started = true;
 			source.sendFeedback(Component.literal(String.format(Locale.ROOT,
 				"cinema_ir: %s %.1f s sweep for %s via loopback "
 					+ "(no APO); this takes a few seconds",
@@ -117,11 +119,14 @@ public final class ClientIrCommand {
 				duration, receiver)));
 			return 1;
 		} catch (RuntimeException e) {
-			RUNNING.set(false);
 			CinemaLog.error(CinemaLog.AUDIO, "cinema_ir: could not start", e);
 			source.sendError(Component.literal(
 				"cinema_ir: could not start: " + e.getMessage()));
 			return 0;
+		} finally {
+			if (!started) {
+				RUNNING.set(false);
+			}
 		}
 	}
 

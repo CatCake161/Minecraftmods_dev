@@ -11,8 +11,8 @@ import java.util.List;
  * speaker, so the new {@link PartitionedConvolver} can replace the delay line
  * plus overlap-add FIR without changing the transfer function.
  *
- * <p>Reflections and the late bus are not part of this direct bake; they keep
- * using the legacy path until R2. The output is diagonal: channel {@code i} of
+ * <p>Reflections and the late bus are not part of this direct bake; they are
+ * produced by their own solvers. The output is diagonal: channel {@code i} of
  * the {@link SpatialRir} belongs to speaker {@code i}, and the playback side
  * must feed that speaker's decoded channel into the same convolution channel.
  */

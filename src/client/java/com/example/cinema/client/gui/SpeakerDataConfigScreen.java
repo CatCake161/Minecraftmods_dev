@@ -418,19 +418,21 @@ public final class SpeakerDataConfigScreen extends Screen {
 			}
 			return true;
 		}
+		boolean saved;
 		if (speaker != null) {
-			SpeakerDataAssignments.apply(speaker, settings);
+			boolean assignmentSaved = SpeakerDataAssignments.apply(speaker, settings);
 			// Also write type defaults in the current format so the first
 			// spike settings.json is migrated after a speaker edit.
-			SpeakerDataRegistry.saveSettings();
+			boolean settingsSaved = SpeakerDataRegistry.saveSettings();
+			saved = assignmentSaved && settingsSaved;
 		} else {
 			SpeakerDataRegistry.applySettings(selectedType, settings);
-			SpeakerDataRegistry.saveSettings();
+			saved = SpeakerDataRegistry.saveSettings();
 		}
 		if (!quiet) {
-			setStatus("Saved");
+			setStatus(saved ? "Saved" : "Save failed");
 		}
-		return true;
+		return saved;
 	}
 
 	private boolean readFields(boolean quiet) {

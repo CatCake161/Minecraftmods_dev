@@ -54,8 +54,8 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * M2 AV receiver front panel: media library, transport, outputs, diagnostics
- * and the future speaker setup page.
+ * M2 AV receiver front panel: media library, transport, outputs, diagnostics,
+ * speakers and settings.
  *
  * <p>The screen reads the synced receiver block entity directly and sends all
  * changes through {@code AvReceiverControlPayload}. Pausing follows the Mod

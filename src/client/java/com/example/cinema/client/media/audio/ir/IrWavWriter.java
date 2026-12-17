@@ -90,6 +90,45 @@ public final class IrWavWriter {
 		return file;
 	}
 
+	/**
+	 * Validates the WAV format fields and returns the interleaved data size.
+	 * The 16-bit channel/block-align fields and 32-bit byte-rate/data-size
+	 * fields must not overflow, and the returned byte array must fit a Java
+	 * array.
+	 */
+	static int checkedDataBytes(int channels, int bits, int frames,
+								int sampleRate) {
+		if (channels <= 0 || channels > 0xffff) {
+			throw new IllegalArgumentException(
+				"WAV channel count exceeds the 16-bit header field");
+		}
+		if (bits != BITS_16 && bits != BITS_24) {
+			throw new IllegalArgumentException("unsupported PCM bits: " + bits);
+		}
+		if (sampleRate <= 0) {
+			throw new IllegalArgumentException("sample rate must be positive");
+		}
+		if (frames < 0) {
+			throw new IllegalArgumentException("frame count must be non-negative");
+		}
+		long blockAlign = (long) channels * (bits / 8);
+		if (blockAlign > 0xffffL) {
+			throw new IllegalArgumentException(
+				"WAV block alignment exceeds the 16-bit header field");
+		}
+		long byteRate = (long) sampleRate * blockAlign;
+		if (byteRate > Integer.MAX_VALUE) {
+			throw new IllegalArgumentException(
+				"WAV byte rate exceeds the 32-bit header field");
+		}
+		long dataBytes = (long) frames * blockAlign;
+		if (dataBytes > Integer.MAX_VALUE - HEADER_BYTES) {
+			throw new IllegalArgumentException(
+				"WAV data exceeds the maximum in-memory array size");
+		}
+		return (int) dataBytes;
+	}
+
 	private static byte[] encode(float[][] samples, int sampleRate,
 								 int bits) {
 		if (samples == null || samples.length == 0) {
@@ -111,7 +150,7 @@ public final class IrWavWriter {
 		}
 		int bytesPerSample = bits / 8;
 		int blockAlign = channels * bytesPerSample;
-		int dataBytes = frames * blockAlign;
+		int dataBytes = checkedDataBytes(channels, bits, frames, sampleRate);
 		ByteBuffer buffer = ByteBuffer.allocate(HEADER_BYTES + dataBytes)
 			.order(ByteOrder.LITTLE_ENDIAN);
 		buffer.put((byte) 'R').put((byte) 'I').put((byte) 'F').put((byte) 'F');

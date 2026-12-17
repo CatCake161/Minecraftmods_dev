@@ -1,6 +1,7 @@
 package com.example.cinema.network;
 
 import com.example.cinema.Cinema;
+import com.example.cinema.util.CinemaValidation;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
@@ -20,7 +21,7 @@ public record RemoteScanListPayload(List<Entry> entries) implements CustomPacket
 		new StreamCodec<>() {
 			@Override
 			public RemoteScanListPayload decode(RegistryFriendlyByteBuf buffer) {
-				int count = Math.min(buffer.readVarInt(), MAX_ENTRIES);
+				int count = CinemaValidation.boundedCount(buffer.readVarInt(), MAX_ENTRIES);
 				List<Entry> entries = new ArrayList<>(count);
 				for (int i = 0; i < count; i++) {
 					Kind kind = Kind.byOrdinal(buffer.readVarInt());
@@ -35,7 +36,7 @@ public record RemoteScanListPayload(List<Entry> entries) implements CustomPacket
 			@Override
 			public void encode(RegistryFriendlyByteBuf buffer, RemoteScanListPayload payload) {
 				List<Entry> entries = payload.entries();
-				int count = Math.min(entries.size(), MAX_ENTRIES);
+				int count = CinemaValidation.boundedCount(entries.size(), MAX_ENTRIES);
 				buffer.writeVarInt(count);
 				for (int i = 0; i < count; i++) {
 					Entry entry = entries.get(i);

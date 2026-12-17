@@ -9,11 +9,16 @@ import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * Client-local registry of media library roots.
@@ -26,8 +31,7 @@ import java.util.Locale;
 public final class LibraryRegistry {
 	public static final String DEFAULT_ID = "default";
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-	private static final List<StoredLibrary> externalLibraries = new ArrayList<>();
-	private static boolean loaded;
+	private static final LibraryStore STORE = new LibraryStore(null, true);
 
 	private LibraryRegistry() {
 	}
@@ -49,10 +53,9 @@ public final class LibraryRegistry {
 	}
 
 	public static synchronized List<Library> libraries() {
-		load();
 		List<Library> result = new ArrayList<>();
 		result.add(new Library(DEFAULT_ID, "Cinema Media", defaultRoot()));
-		for (StoredLibrary stored : externalLibraries) {
+		for (StoredLibrary stored : STORE.entries()) {
 			try {
 				result.add(new Library(stored.id, stored.name,
 					Path.of(stored.path).toAbsolutePath().normalize()));
@@ -89,7 +92,6 @@ public final class LibraryRegistry {
 	}
 
 	public static synchronized Library add(Path folder) throws IOException {
-		load();
 		Path root = folder.toAbsolutePath().normalize();
 		if (!Files.isDirectory(root)) {
 			throw new IOException("Not a folder: " + root);
@@ -106,24 +108,23 @@ public final class LibraryRegistry {
 		while (findByIdUnchecked(id) != null) {
 			id = baseId + "-" + suffix++;
 		}
-		StoredLibrary stored = new StoredLibrary();
-		stored.id = id;
-		stored.name = name;
-		stored.path = root.toString();
-		externalLibraries.add(stored);
-		save();
+		StoredLibrary stored = new StoredLibrary(id, name, root.toString());
+		try {
+			STORE.addEntry(stored);
+		} catch (IOException e) {
+			CinemaLog.warn(CinemaLog.MEDIA, "could not save libraries.json", e);
+			throw e;
+		}
 		CinemaLog.info(CinemaLog.MEDIA, "added external library {} ({})", name, id);
 		return new Library(id, name, root);
 	}
 
 	public static synchronized boolean remove(String id) {
-		load();
 		if (DEFAULT_ID.equals(id)) {
 			return false;
 		}
-		boolean removed = externalLibraries.removeIf(stored -> stored.id.equals(id));
+		boolean removed = STORE.removeById(id);
 		if (removed) {
-			save();
 			CinemaLog.info(CinemaLog.MEDIA, "removed external library {}", id);
 		}
 		return removed;
@@ -145,40 +146,93 @@ public final class LibraryRegistry {
 		return new Key(findById(DEFAULT_ID), key);
 	}
 
-	private static void load() {
-		if (loaded) {
-			return;
+	static List<StoredLibrary> readLibraries(Reader reader) throws IOException {
+		StoredLibraries data;
+		try {
+			data = GSON.fromJson(reader, StoredLibraries.class);
+		} catch (RuntimeException e) {
+			throw new IOException("invalid libraries.json", e);
 		}
-		loaded = true;
-		Path file = configFile();
-		if (!Files.isRegularFile(file)) {
-			return;
+		if (data == null || data.libraries == null) {
+			throw new IOException("missing libraries list");
 		}
-		try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-			StoredLibraries data = GSON.fromJson(reader, StoredLibraries.class);
-			if (data != null && data.libraries != null) {
-				for (StoredLibrary stored : data.libraries) {
-					if (stored.id != null && stored.name != null && stored.path != null) {
-						externalLibraries.add(stored);
-					}
-				}
+		List<StoredLibrary> result = new ArrayList<>();
+		Set<String> seen = new HashSet<>();
+		for (StoredLibrary stored : data.libraries) {
+			if (stored == null || !isValidLibraryId(stored.id)
+				|| !isValidStoredLibrary(stored) || !seen.add(stored.id)) {
+				continue;
 			}
-		} catch (Exception e) {
-			CinemaLog.warn(CinemaLog.MEDIA, "could not read libraries.json", e);
+			result.add(new StoredLibrary(stored.id, stored.name, stored.path));
+		}
+		return result;
+	}
+
+	static boolean isValidLibraryId(String id) {
+		if (id == null || id.isEmpty() || id.length() > 64
+			|| DEFAULT_ID.equalsIgnoreCase(id)) {
+			return false;
+		}
+		for (int i = 0; i < id.length(); i++) {
+			char c = id.charAt(i);
+			if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+				|| (c >= '0' && c <= '9') || c == '-' || c == '_') {
+				continue;
+			}
+			return false;
+		}
+		return true;
+	}
+
+	private static boolean isValidStoredLibrary(StoredLibrary stored) {
+		if (stored.name == null || stored.name.isBlank()
+			|| stored.path == null || stored.path.isBlank()) {
+			return false;
+		}
+		try {
+			Path.of(stored.path);
+			return true;
+		} catch (InvalidPathException e) {
+			return false;
 		}
 	}
 
-	private static void save() {
-		Path file = configFile();
+	static void writeLibrariesAtomically(Path file, List<StoredLibrary> libraries)
+		throws IOException {
+		if (file == null) {
+			throw new IOException("libraries.json path is null");
+		}
 		StoredLibraries data = new StoredLibraries();
-		data.libraries = new ArrayList<>(externalLibraries);
+		data.libraries = new ArrayList<>(libraries);
+		Path absolute = file.toAbsolutePath().normalize();
+		Path parent = absolute.getParent();
+		if (parent == null) {
+			throw new IOException("libraries.json has no parent directory");
+		}
+		Files.createDirectories(parent);
+		String fileName = absolute.getFileName().toString();
+		String prefix = fileName.length() < 3 ? fileName + "___" : fileName;
+		Path temp = Files.createTempFile(parent, prefix, ".tmp");
+		boolean moved = false;
 		try {
-			Files.createDirectories(file.getParent());
-			try (Writer writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
+			try (Writer writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
 				GSON.toJson(data, writer);
 			}
-		} catch (IOException e) {
-			CinemaLog.warn(CinemaLog.MEDIA, "could not save libraries.json", e);
+			try {
+				Files.move(temp, absolute, StandardCopyOption.ATOMIC_MOVE,
+					StandardCopyOption.REPLACE_EXISTING);
+			} catch (AtomicMoveNotSupportedException e) {
+				Files.move(temp, absolute, StandardCopyOption.REPLACE_EXISTING);
+			}
+			moved = true;
+		} finally {
+			if (!moved) {
+				try {
+					Files.deleteIfExists(temp);
+				} catch (IOException ignored) {
+					// Best-effort cleanup of the temporary file.
+				}
+			}
 		}
 	}
 
@@ -204,13 +258,123 @@ public final class LibraryRegistry {
 	public record Key(Library library, String relative) {
 	}
 
-	private static final class StoredLibraries {
-		List<StoredLibrary> libraries = new ArrayList<>();
+	static final class StoredLibraries {
+		List<StoredLibrary> libraries;
 	}
 
-	private static final class StoredLibrary {
+	static final class StoredLibrary {
 		String id;
 		String name;
 		String path;
+
+		StoredLibrary() {
+		}
+
+		StoredLibrary(String id, String name, String path) {
+			this.id = id;
+			this.name = name;
+			this.path = path;
+		}
+	}
+
+	static final class LibraryStore {
+		private final Path file;
+		private final boolean log;
+		private final List<StoredLibrary> libraries = new ArrayList<>();
+		private boolean loaded;
+		private boolean loadFailed;
+
+		LibraryStore(Path file, boolean log) {
+			this.file = file;
+			this.log = log;
+		}
+
+		synchronized void load() {
+			if (loaded) {
+				return;
+			}
+			loaded = true;
+			Path path = file();
+			if (!Files.isRegularFile(path)) {
+				return;
+			}
+			try (Reader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+				List<StoredLibrary> parsed = readLibraries(reader);
+				libraries.clear();
+				libraries.addAll(parsed);
+				loadFailed = false;
+			} catch (Exception e) {
+				libraries.clear();
+				loadFailed = true;
+				warn("could not read libraries.json", e);
+			}
+		}
+
+		synchronized boolean isLoadFailed() {
+			load();
+			return loadFailed;
+		}
+
+		synchronized List<StoredLibrary> entries() {
+			load();
+			return List.copyOf(libraries);
+		}
+
+		synchronized void addEntry(StoredLibrary stored) throws IOException {
+			load();
+			if (loadFailed) {
+				throw new IOException("libraries.json could not be loaded; refusing to overwrite");
+			}
+			libraries.add(stored);
+			try {
+				save();
+			} catch (IOException e) {
+				libraries.remove(libraries.size() - 1);
+				throw e;
+			}
+		}
+
+		synchronized boolean removeById(String id) {
+			load();
+			if (loadFailed || id == null) {
+				return false;
+			}
+			int index = -1;
+			for (int i = 0; i < libraries.size(); i++) {
+				if (id.equals(libraries.get(i).id)) {
+					index = i;
+					break;
+				}
+			}
+			if (index < 0) {
+				return false;
+			}
+			StoredLibrary removed = libraries.remove(index);
+			try {
+				save();
+				return true;
+			} catch (IOException e) {
+				libraries.add(index, removed);
+				warn("could not save libraries.json", e);
+				return false;
+			}
+		}
+
+		private void save() throws IOException {
+			if (loadFailed) {
+				throw new IOException("libraries.json could not be loaded");
+			}
+			writeLibrariesAtomically(file(), libraries);
+		}
+
+		private Path file() {
+			return file != null ? file : configFile();
+		}
+
+		private void warn(String message, Throwable error) {
+			if (log) {
+				CinemaLog.warn(CinemaLog.MEDIA, message, error);
+			}
+		}
 	}
 }

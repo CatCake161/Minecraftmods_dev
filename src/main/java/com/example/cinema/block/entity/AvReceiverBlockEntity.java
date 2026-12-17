@@ -4,6 +4,7 @@ import com.example.cinema.Cinema;
 import com.example.cinema.block.SpeakerBlock;
 import com.example.cinema.media.MediaKey;
 import com.example.cinema.util.CinemaNames;
+import com.example.cinema.util.CinemaValidation;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
@@ -196,7 +197,7 @@ public class AvReceiverBlockEntity extends BlockEntity {
 		mediaKey = key;
 		mediaSize = Math.max(0L, size);
 		mediaSha256 = sha256 == null ? "" : sha256;
-		durationSeconds = Math.max(0.0, duration);
+		durationSeconds = CinemaValidation.isNonNegativeFinite(duration) ? duration : 0.0;
 		audioOnly = MediaKey.isAudioKey(key);
 		positionSeconds = 0.0;
 		state = State.PLAYING;
@@ -230,6 +231,9 @@ public class AvReceiverBlockEntity extends BlockEntity {
 	}
 
 	public void seek(double seconds) {
+		if (!CinemaValidation.isFinite(seconds)) {
+			return;
+		}
 		double max = durationSeconds > 0.0 ? durationSeconds : Double.MAX_VALUE;
 		positionSeconds = Math.max(0.0, Math.min(seconds, max));
 		if (durationSeconds > 0.0 && positionSeconds >= durationSeconds - 0.05) {
@@ -283,6 +287,10 @@ public class AvReceiverBlockEntity extends BlockEntity {
 	public void setMuted(boolean value) {
 		muted = value;
 		markUpdated();
+	}
+
+	private static double sanitizeNonNegative(double value) {
+		return CinemaValidation.isNonNegativeFinite(value) ? value : 0.0;
 	}
 
 	public void setVideoTarget(BlockPos target) {
@@ -434,11 +442,11 @@ public class AvReceiverBlockEntity extends BlockEntity {
 		mediaKey = tag.getString("mediaKey");
 		mediaSize = tag.getLong("mediaSize");
 		mediaSha256 = tag.getString("mediaSha256");
-		durationSeconds = Math.max(0.0, tag.getDouble("durationSeconds"));
+		durationSeconds = sanitizeNonNegative(tag.getDouble("durationSeconds"));
 		audioOnly = tag.contains("audioOnly")
 			? tag.getBoolean("audioOnly") : MediaKey.isAudioKey(mediaKey);
 		state = parseState(tag.getString("state"));
-		positionSeconds = Math.max(0.0, tag.getDouble("positionSeconds"));
+		positionSeconds = sanitizeNonNegative(tag.getDouble("positionSeconds"));
 		if (tag.contains("volumeDb")) {
 			volumeDb = (float) clampVolumeDb(tag.getDouble("volumeDb"));
 		} else if (tag.contains("volume")) {

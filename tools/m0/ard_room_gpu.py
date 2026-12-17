@@ -8,7 +8,7 @@ kernel/PTX reusable for a later JNA port.
 
 Build the kernel first::
 
-    nvcc -ptx -arch=sm_120 -o docs/examples/cuda_audio/ard_step.ptx \
+    nvcc -ptx -arch=compute_75 -o docs/examples/cuda_audio/ard_step.ptx \
         docs/examples/cuda_audio/ard_step.cu
 
 Usage::
@@ -148,7 +148,7 @@ def main() -> None:
     ptx = Path(args.ptx)
     if not ptx.is_file():
         raise SystemExit(
-            f"missing {ptx}; build with: nvcc -ptx -arch=sm_120 "
+            f"missing {ptx}; build with: nvcc -ptx -arch=compute_75 "
             f"-o {ptx} docs/examples/cuda_audio/ard_step.cu")
 
     model = build(args.fmax, args.ppw, args.c, args.t60, args.fs,

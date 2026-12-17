@@ -58,8 +58,7 @@ public final class AcousticMaterialConfig {
 		}
 		if (!Files.isRegularFile(file)) {
 			AcousticMaterials.resetToDefaults();
-			writeDefaults(file, log);
-			return true;
+			return writeDefaults(file, log);
 		}
 		try {
 			JsonObject root = JsonParser.parseString(
@@ -99,13 +98,19 @@ public final class AcousticMaterialConfig {
 		}
 	}
 
-	public static void writeDefaults(Path file) {
-		writeDefaults(file, true);
+	public static boolean writeDefaults(Path file) {
+		return writeDefaults(file, true);
 	}
 
-	private static void writeDefaults(Path file, boolean log) {
+	private static boolean writeDefaults(Path file, boolean log) {
+		if (file == null) {
+			return false;
+		}
+		Path absolute = file.toAbsolutePath().normalize();
+		Path parent = absolute.getParent();
+		Path temp = null;
+		boolean moved = false;
 		try {
-			Path parent = file.getParent();
 			if (parent != null) {
 				Files.createDirectories(parent);
 			}
@@ -117,17 +122,41 @@ public final class AcousticMaterialConfig {
 				materials.add(entry.getKey(), toJson(entry.getValue()));
 			}
 			root.add("materials", materials);
-			Files.writeString(file, GSON.toJson(root) + System.lineSeparator(),
+			if (parent == null) {
+				throw new IOException("no parent directory for " + absolute);
+			}
+			String fileName = absolute.getFileName().toString();
+			String prefix = fileName.length() < 3 ? fileName + "___" : fileName;
+			temp = Files.createTempFile(parent, prefix, ".tmp");
+			Files.writeString(temp, GSON.toJson(root) + System.lineSeparator(),
 				StandardCharsets.UTF_8);
+			try {
+				Files.move(temp, absolute, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+					java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+			} catch (java.nio.file.AtomicMoveNotSupportedException e) {
+				Files.move(temp, absolute,
+					java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+			}
+			moved = true;
 			if (log) {
 				CinemaLog.info(CinemaLog.CONFIG,
-					"wrote default acoustic materials to {}", file);
+					"wrote default acoustic materials to {}", absolute);
 			}
-		} catch (IOException e) {
+			return true;
+		} catch (IOException | RuntimeException e) {
 			if (log) {
 				CinemaLog.warn(CinemaLog.CONFIG,
 					"could not write acoustic materials {}: {}", file,
 					e.getMessage());
+			}
+			return false;
+		} finally {
+			if (!moved && temp != null) {
+				try {
+					Files.deleteIfExists(temp);
+				} catch (IOException ignored) {
+					// Best-effort cleanup of the temporary file.
+				}
 			}
 		}
 	}

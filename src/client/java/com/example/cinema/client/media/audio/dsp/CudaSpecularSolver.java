@@ -43,7 +43,8 @@ public final class CudaSpecularSolver implements AutoCloseable {
 	/** Default (and maximum) number of plane sequences the host enumerates. */
 	public static final int DEFAULT_SEQUENCE_LIMIT = 1_048_576;
 	public static final int MAX_SEQUENCE_LIMIT = 2_097_152;
-	public static final int MIN_ORDER = 1;
+	/** Lowest path order both the host catalog and kernel enumerate. */
+	public static final int MIN_ORDER = 2;
 	public static final int MAX_ORDER = 3;
 	/** Bound on device/host output arrays; 64 speakers at 1M sequences is huge. */
 	public static final int MAX_OUTPUT_TAPS = 262_144;
@@ -160,6 +161,7 @@ public final class CudaSpecularSolver implements AutoCloseable {
 	private long uploadedFingerprint;
 	private boolean uploaded;
 	private boolean warned;
+	private volatile boolean closed;
 
 	private CudaSpecularSolver(int sequenceLimit) {
 		this.sequenceLimit = Math.max(1,
@@ -228,7 +230,7 @@ public final class CudaSpecularSolver implements AutoCloseable {
 	public boolean upload(AcousticVoxelGrid grid, List<Plane> planes,
 						  List<AcousticMaterial> materials,
 						  List<Speaker> speakers, long roomVersion) {
-		if (!available() || grid == null || planes == null
+		if (closed || !available() || grid == null || planes == null
 			|| planes.size() < MIN_ORDER || speakers == null
 			|| speakers.isEmpty()) {
 			return false;
@@ -244,9 +246,15 @@ public final class CudaSpecularSolver implements AutoCloseable {
 			MAX_ORDER);
 		int materialTotal = materials == null ? 0 : materials.size();
 		CudaContext.lock();
+		CudaContext.CudaDriver driver = null;
+		boolean modified = false;
 		try {
+			if (closed) {
+				return false;
+			}
 			CudaContext.setCurrent();
-			CudaContext.CudaDriver driver = CudaContext.driver();
+			driver = CudaContext.driver();
+			modified = true;
 			uploadGrid(driver, grid);
 			uploadPlanes(driver, planes, materials, materialTotal);
 			uploadSpeakers(driver, speakers);
@@ -273,6 +281,10 @@ public final class CudaSpecularSolver implements AutoCloseable {
 			return true;
 		} catch (Throwable t) {
 			uploaded = false;
+			if (modified && driver != null) {
+				releaseAll(driver);
+			}
+			resetUploadState();
 			warn("CUDA specular upload failed: {}", t);
 			return false;
 		} finally {
@@ -301,7 +313,7 @@ public final class CudaSpecularSolver implements AutoCloseable {
 	public Result solve(float listenerX, float listenerY, float listenerZ,
 						int maxOrder, float maxDelaySeconds, float minGain,
 						float directDelaySeconds) {
-		if (!available() || !uploaded || speakerCount <= 0) {
+		if (closed || !available() || !uploaded || speakerCount <= 0) {
 			return null;
 		}
 		int order = Math.max(MIN_ORDER, Math.min(MAX_ORDER, maxOrder));
@@ -342,6 +354,9 @@ public final class CudaSpecularSolver implements AutoCloseable {
 		long started = System.nanoTime();
 		CudaContext.lock();
 		try {
+			if (closed || !uploaded) {
+				return null;
+			}
 			CudaContext.setCurrent();
 			CudaContext.CudaDriver driver = CudaContext.driver();
 			ensureOutput(driver, (int) capacity);
@@ -541,9 +556,8 @@ public final class CudaSpecularSolver implements AutoCloseable {
 							AcousticVoxelGrid grid) {
 		int cells = grid.cellCount();
 		if (dSolid == 0 || cells > gridCells) {
-			if (dSolid != 0) {
-				driver.cuMemFreeV2(dSolid);
-			}
+			CudaContext.freeQuietly(driver, dSolid);
+			dSolid = 0;
 			dSolid = alloc(driver, cells);
 			gridCells = cells;
 		}
@@ -616,14 +630,10 @@ public final class CudaSpecularSolver implements AutoCloseable {
 		planeCount = count;
 
 		if (dMatAlpha == 0 || materialTotal > materialCapacity) {
-			if (dMatAlpha != 0) {
-				driver.cuMemFreeV2(dMatAlpha);
-				dMatAlpha = 0;
-			}
-			if (dMatSigma != 0) {
-				driver.cuMemFreeV2(dMatSigma);
-				dMatSigma = 0;
-			}
+			CudaContext.freeQuietly(driver, dMatAlpha);
+			dMatAlpha = 0;
+			CudaContext.freeQuietly(driver, dMatSigma);
+			dMatSigma = 0;
 			materialCapacity = Math.max(4, materialTotal);
 			dMatAlpha = alloc(driver,
 				(long) materialCapacity * Float.BYTES);
@@ -687,14 +697,10 @@ public final class CudaSpecularSolver implements AutoCloseable {
 							   Catalog catalog) {
 		int count = catalog.size;
 		if (dSeqOrder == 0 || count > catalogCapacity) {
-			if (dSeqOrder != 0) {
-				driver.cuMemFreeV2(dSeqOrder);
-				dSeqOrder = 0;
-			}
-			if (dSeqPlanes != 0) {
-				driver.cuMemFreeV2(dSeqPlanes);
-				dSeqPlanes = 0;
-			}
+			CudaContext.freeQuietly(driver, dSeqOrder);
+			dSeqOrder = 0;
+			CudaContext.freeQuietly(driver, dSeqPlanes);
+			dSeqPlanes = 0;
 			catalogCapacity = Math.max(16, count);
 			dSeqOrder = alloc(driver,
 				(long) catalogCapacity * Integer.BYTES);
@@ -721,16 +727,47 @@ public final class CudaSpecularSolver implements AutoCloseable {
 			return;
 		}
 		freeOutput(driver);
+		long delay = 0;
+		long gain = 0;
+		long dir = 0;
+		long order = 0;
+		long channel = 0;
+		long speaker = 0;
+		long seq = 0;
+		long point = 0;
+		long count = 0;
+		try {
+			delay = alloc(driver, (long) capacity * Float.BYTES);
+			gain = alloc(driver, (long) capacity * Float.BYTES);
+			dir = alloc(driver, (long) capacity * 3L * Float.BYTES);
+			order = alloc(driver, (long) capacity * Integer.BYTES);
+			channel = alloc(driver, (long) capacity * Integer.BYTES);
+			speaker = alloc(driver, (long) capacity * Integer.BYTES);
+			seq = alloc(driver, (long) capacity * Integer.BYTES);
+			point = alloc(driver, (long) capacity * 3L * Float.BYTES);
+			count = alloc(driver, Integer.BYTES);
+		} catch (RuntimeException | Error t) {
+			CudaContext.freeQuietly(driver, delay);
+			CudaContext.freeQuietly(driver, gain);
+			CudaContext.freeQuietly(driver, dir);
+			CudaContext.freeQuietly(driver, order);
+			CudaContext.freeQuietly(driver, channel);
+			CudaContext.freeQuietly(driver, speaker);
+			CudaContext.freeQuietly(driver, seq);
+			CudaContext.freeQuietly(driver, point);
+			CudaContext.freeQuietly(driver, count);
+			throw t;
+		}
+		dOutDelay = delay;
+		dOutGain = gain;
+		dOutDir = dir;
+		dOutOrder = order;
+		dOutChannel = channel;
+		dOutSpeaker = speaker;
+		dOutSeq = seq;
+		dOutPoint = point;
+		dOutCount = count;
 		outCapacity = capacity;
-		dOutDelay = alloc(driver, (long) capacity * Float.BYTES);
-		dOutGain = alloc(driver, (long) capacity * Float.BYTES);
-		dOutDir = alloc(driver, (long) capacity * 3L * Float.BYTES);
-		dOutOrder = alloc(driver, (long) capacity * Integer.BYTES);
-		dOutChannel = alloc(driver, (long) capacity * Integer.BYTES);
-		dOutSpeaker = alloc(driver, (long) capacity * Integer.BYTES);
-		dOutSeq = alloc(driver, (long) capacity * Integer.BYTES);
-		dOutPoint = alloc(driver, (long) capacity * 3L * Float.BYTES);
-		dOutCount = alloc(driver, Integer.BYTES);
 	}
 
 	private static long alloc(CudaContext.CudaDriver driver, long bytes) {
@@ -808,52 +845,67 @@ public final class CudaSpecularSolver implements AutoCloseable {
 	}
 
 	private static long free(CudaContext.CudaDriver driver, long pointer) {
-		if (pointer != 0) {
-			driver.cuMemFreeV2(pointer);
-		}
+		CudaContext.freeQuietly(driver, pointer);
 		return 0;
+	}
+
+	private void releaseAll(CudaContext.CudaDriver driver) {
+		CudaContext.freeQuietly(driver, dSolid);
+		dSolid = 0;
+		gridCells = 0;
+		sx = 0;
+		sy = 0;
+		sz = 0;
+		ox = 0.0f;
+		oy = 0.0f;
+		oz = 0.0f;
+		freePlanes(driver);
+		CudaContext.freeQuietly(driver, dMatAlpha);
+		dMatAlpha = 0;
+		CudaContext.freeQuietly(driver, dMatSigma);
+		dMatSigma = 0;
+		materialCapacity = 0;
+		freeSpeakers(driver);
+		CudaContext.freeQuietly(driver, dSeqOrder);
+		dSeqOrder = 0;
+		CudaContext.freeQuietly(driver, dSeqPlanes);
+		dSeqPlanes = 0;
+		catalogCapacity = 0;
+		freeOutput(driver);
+	}
+
+	private void resetUploadState() {
+		uploaded = false;
+		uploadedRoomVersion = Long.MIN_VALUE;
+		uploadedFingerprint = 0L;
+		uploadedPlanes = List.of();
+		catalogOrders = new int[0];
+		catalogPlanes = new int[0];
+		catalogSize = 0;
+		planeCount = 0;
+		materialCount = 0;
+		speakerCount = 0;
+		java.util.Arrays.fill(orderCounts, 0);
+		truncated = false;
+		truncationWarning = null;
 	}
 
 	@Override
 	public void close() {
+		if (closed) {
+			return;
+		}
+		closed = true;
 		if (!available()) {
+			resetUploadState();
 			return;
 		}
 		CudaContext.lock();
 		try {
 			CudaContext.setCurrent();
 			CudaContext.CudaDriver driver = CudaContext.driver();
-			dSolid = free(driver, dSolid);
-			gridCells = 0;
-			freePlanes(driver);
-			if (dMatAlpha != 0) {
-				driver.cuMemFreeV2(dMatAlpha);
-				dMatAlpha = 0;
-			}
-			if (dMatSigma != 0) {
-				driver.cuMemFreeV2(dMatSigma);
-				dMatSigma = 0;
-			}
-			materialCapacity = 0;
-			freeSpeakers(driver);
-			if (dSeqOrder != 0) {
-				driver.cuMemFreeV2(dSeqOrder);
-				dSeqOrder = 0;
-			}
-			if (dSeqPlanes != 0) {
-				driver.cuMemFreeV2(dSeqPlanes);
-				dSeqPlanes = 0;
-			}
-			catalogCapacity = 0;
-			freeOutput(driver);
-			uploaded = false;
-			catalogSize = 0;
-			planeCount = 0;
-			materialCount = 0;
-			speakerCount = 0;
-			uploadedPlanes = List.of();
-			catalogOrders = new int[0];
-			catalogPlanes = new int[0];
+			releaseAll(driver);
+			resetUploadState();
 		} catch (Throwable t) {
 			CinemaLog.warn(CinemaLog.AUDIO,
 				"CUDA specular close failed: {}", t.toString());
@@ -885,36 +937,79 @@ public final class CudaSpecularSolver implements AutoCloseable {
 	 * always a whole-order prefix. That lets a solve for a lower max order
 	 * launch only the prefix without rebuilding the catalog.
 	 */
-	private static long fingerprint(List<Plane> planes,
-									List<AcousticMaterial> materials,
-									List<Speaker> speakers) {
+	/**
+	 * Content hash of everything that affects the uploaded specular catalog:
+	 * plane geometry, complete material reflection data (not just names) and
+	 * speaker layout. It is deterministic and independent of object identity.
+	 */
+	static long fingerprint(List<Plane> planes,
+							List<AcousticMaterial> materials,
+							List<Speaker> speakers) {
 		long hash = 1125899906842597L;
-		for (Plane plane : planes) {
-			hash = 31L * hash + Float.floatToIntBits(plane.nx());
-			hash = 31L * hash + Float.floatToIntBits(plane.ny());
-			hash = 31L * hash + Float.floatToIntBits(plane.nz());
-			hash = 31L * hash + Float.floatToIntBits(plane.d());
-			hash = 31L * hash + Float.floatToIntBits(plane.minU());
-			hash = 31L * hash + Float.floatToIntBits(plane.maxU());
-			hash = 31L * hash + Float.floatToIntBits(plane.minV());
-			hash = 31L * hash + Float.floatToIntBits(plane.maxV());
-			hash = 31L * hash + plane.materialIndex();
-		}
-		if (materials != null) {
-			for (AcousticMaterial material : materials) {
-				if (material != null) {
-					hash = 31L * hash + material.name().hashCode();
+		hash = 31L * hash + (planes == null ? -1 : planes.size());
+		if (planes != null) {
+			for (Plane plane : planes) {
+				if (plane == null) {
+					hash = 31L * hash + 0x9E3779B97F4A7C15L;
+					continue;
 				}
+				hash = 31L * hash + Float.floatToIntBits(plane.nx());
+				hash = 31L * hash + Float.floatToIntBits(plane.ny());
+				hash = 31L * hash + Float.floatToIntBits(plane.nz());
+				hash = 31L * hash + Float.floatToIntBits(plane.d());
+				hash = 31L * hash + Float.floatToIntBits(plane.minU());
+				hash = 31L * hash + Float.floatToIntBits(plane.maxU());
+				hash = 31L * hash + Float.floatToIntBits(plane.minV());
+				hash = 31L * hash + Float.floatToIntBits(plane.maxV());
+				hash = 31L * hash + plane.materialIndex();
 			}
 		}
-		for (Speaker speaker : speakers) {
-			hash = 31L * hash + Float.floatToIntBits(speaker.x());
-			hash = 31L * hash + Float.floatToIntBits(speaker.y());
-			hash = 31L * hash + Float.floatToIntBits(speaker.z());
-			hash = 31L * hash + speaker.channel();
-			hash = 31L * hash + Float.floatToIntBits(speaker.gain());
+		hash = 31L * hash + (materials == null ? -1 : materials.size());
+		if (materials != null) {
+			for (AcousticMaterial material : materials) {
+				if (material == null) {
+					hash = 31L * hash + 0x9E3779B97F4A7C15L;
+					continue;
+				}
+				hash = mixString(hash, material.name());
+				hash = 31L * hash + Double.doubleToLongBits(material.low());
+				hash = 31L * hash + Double.doubleToLongBits(material.mid());
+				hash = 31L * hash + Double.doubleToLongBits(material.high());
+				hash = 31L * hash
+					+ Double.doubleToLongBits(material.scatteringLow());
+				hash = 31L * hash
+					+ Double.doubleToLongBits(material.scatteringMid());
+				hash = 31L * hash
+					+ Double.doubleToLongBits(material.scatteringHigh());
+			}
+		}
+		hash = 31L * hash + (speakers == null ? -1 : speakers.size());
+		if (speakers != null) {
+			for (Speaker speaker : speakers) {
+				if (speaker == null) {
+					hash = 31L * hash + 0x9E3779B97F4A7C15L;
+					continue;
+				}
+				hash = 31L * hash + Float.floatToIntBits(speaker.x());
+				hash = 31L * hash + Float.floatToIntBits(speaker.y());
+				hash = 31L * hash + Float.floatToIntBits(speaker.z());
+				hash = 31L * hash + speaker.channel();
+				hash = 31L * hash + Float.floatToIntBits(speaker.gain());
+			}
 		}
 		return hash;
+	}
+
+	private static long mixString(long hash, String value) {
+		if (value == null) {
+			return 31L * hash + 0x9E3779B97F4A7C15L;
+		}
+		long mixed = hash ^ value.length();
+		for (int i = 0; i < value.length(); i++) {
+			mixed ^= value.charAt(i);
+			mixed *= 0x100000001B3L;
+		}
+		return mixed;
 	}
 
 	private static Catalog buildCatalog(int planeCount, int limit,

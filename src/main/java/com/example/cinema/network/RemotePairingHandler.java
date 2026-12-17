@@ -1,5 +1,7 @@
 package com.example.cinema.network;
 
+import com.example.cinema.Cinema;
+import com.example.cinema.block.SpeakerBlock;
 import com.example.cinema.block.entity.AvReceiverBlockEntity;
 import com.example.cinema.block.entity.ProjectorBlockEntity;
 import com.example.cinema.block.entity.ScreenBlockEntity;
@@ -14,6 +16,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.Vec3;
 
@@ -41,8 +44,12 @@ public final class RemotePairingHandler {
 									 ServerPlayNetworking.Context context) {
 		ServerPlayer player = context.player();
 		ServerLevel level = player.serverLevel();
+		if (!RemoteRequestLimiter.INSTANCE.allow(player.getUUID())) {
+			sendEmptyList(player, payload.anchorPos(), payload.anchorKind());
+			return;
+		}
 		if (!canUseAnchor(player, level, payload.anchorPos(), payload.anchorKind())) {
-			sendList(player, level, payload.anchorPos(), payload.anchorKind());
+			sendEmptyList(player, payload.anchorPos(), payload.anchorKind());
 			return;
 		}
 		sendList(player, level, payload.anchorPos(), payload.anchorKind());
@@ -52,8 +59,12 @@ public final class RemotePairingHandler {
 									ServerPlayNetworking.Context context) {
 		ServerPlayer player = context.player();
 		ServerLevel level = player.serverLevel();
+		if (!RemoteRequestLimiter.INSTANCE.allow(player.getUUID())) {
+			sendEmptyList(player, payload.anchorPos(), payload.anchorKind());
+			return;
+		}
 		if (!canUseAnchor(player, level, payload.anchorPos(), payload.anchorKind())) {
-			sendList(player, level, payload.anchorPos(), payload.anchorKind());
+			sendEmptyList(player, payload.anchorPos(), payload.anchorKind());
 			return;
 		}
 		if (!compatible(payload.anchorKind(), payload.targetKind())) {
@@ -69,6 +80,19 @@ public final class RemotePairingHandler {
 			> MAX_DISTANCE * MAX_DISTANCE) {
 			player.displayClientMessage(Component.translatable(
 				"message.cinema.remote.pairing_out_of_range"), true);
+			sendList(player, level, anchor, payload.anchorKind());
+			return;
+		}
+		RemotePairingListPayload.TargetKind actualKind = targetKindAt(level, target);
+		if (actualKind == null) {
+			player.displayClientMessage(Component.translatable(
+				"message.cinema.remote.pairing_missing"), true);
+			sendList(player, level, anchor, payload.anchorKind());
+			return;
+		}
+		if (!actionAllowed(payload.anchorKind(), payload.targetKind(), actualKind)) {
+			player.displayClientMessage(Component.translatable(
+				"message.cinema.remote.pairing_incompatible"), true);
 			sendList(player, level, anchor, payload.anchorKind());
 			return;
 		}
@@ -92,9 +116,12 @@ public final class RemotePairingHandler {
 			return false;
 		}
 		BlockEntity blockEntity = level.getBlockEntity(anchor);
+		BlockState anchorState = level.getBlockState(anchor);
 		boolean valid = kind == RemoteBinding.Kind.RECEIVER
-			? blockEntity instanceof AvReceiverBlockEntity
-			: blockEntity instanceof ProjectorBlockEntity;
+			? anchorState.is(Cinema.AV_RECEIVER_BLOCK)
+				&& blockEntity instanceof AvReceiverBlockEntity
+			: anchorState.is(Cinema.PROJECTOR_BLOCK)
+				&& blockEntity instanceof ProjectorBlockEntity;
 		if (!valid) {
 			player.displayClientMessage(Component.translatable(
 				"message.cinema.remote.pairing_missing"), true);
@@ -102,13 +129,46 @@ public final class RemotePairingHandler {
 		return valid;
 	}
 
-	private static boolean compatible(RemoteBinding.Kind anchorKind,
+	static boolean compatible(RemoteBinding.Kind anchorKind,
 									  RemotePairingListPayload.TargetKind targetKind) {
+		if (anchorKind == null || targetKind == null) {
+			return false;
+		}
 		return switch (anchorKind) {
 			case RECEIVER -> targetKind == RemotePairingListPayload.TargetKind.PROJECTOR
 				|| targetKind == RemotePairingListPayload.TargetKind.SPEAKER;
 			case PROJECTOR -> targetKind == RemotePairingListPayload.TargetKind.SCREEN;
 		};
+	}
+
+	static boolean matchesTargetKind(RemotePairingListPayload.TargetKind declared,
+									 RemotePairingListPayload.TargetKind actual) {
+		return declared != null && declared == actual;
+	}
+
+	static boolean actionAllowed(RemoteBinding.Kind anchorKind,
+								 RemotePairingListPayload.TargetKind declared,
+								 RemotePairingListPayload.TargetKind actual) {
+		return matchesTargetKind(declared, actual) && compatible(anchorKind, actual);
+	}
+
+	private static RemotePairingListPayload.TargetKind targetKindAt(ServerLevel level,
+																	BlockPos pos) {
+		BlockEntity blockEntity = level.getBlockEntity(pos);
+		BlockState state = level.getBlockState(pos);
+		if (state.is(Cinema.PROJECTOR_BLOCK)
+			&& blockEntity instanceof ProjectorBlockEntity) {
+			return RemotePairingListPayload.TargetKind.PROJECTOR;
+		}
+		if (state.is(Cinema.SCREEN_BLOCK)
+			&& blockEntity instanceof ScreenBlockEntity) {
+			return RemotePairingListPayload.TargetKind.SCREEN;
+		}
+		if (state.getBlock() instanceof SpeakerBlock
+			&& blockEntity instanceof SpeakerBlockEntity) {
+			return RemotePairingListPayload.TargetKind.SPEAKER;
+		}
+		return null;
 	}
 
 	private static void sendList(ServerPlayer player, ServerLevel level, BlockPos anchor,
@@ -117,8 +177,16 @@ public final class RemotePairingHandler {
 			list(level, anchor, kind)));
 	}
 
+	private static void sendEmptyList(ServerPlayer player, BlockPos anchor,
+									  RemoteBinding.Kind kind) {
+		ServerPlayNetworking.send(player, new RemotePairingListPayload(anchor, kind, List.of()));
+	}
+
 	private static List<RemotePairingListPayload.Entry> list(ServerLevel level, BlockPos anchor,
 															 RemoteBinding.Kind anchorKind) {
+		if (!level.isLoaded(anchor)) {
+			return List.of();
+		}
 		List<RemotePairingListPayload.Entry> entries = new ArrayList<>();
 		Set<BlockPos> seenScreens = new HashSet<>();
 		BlockEntity anchorEntity = level.getBlockEntity(anchor);

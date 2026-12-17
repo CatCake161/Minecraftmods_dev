@@ -1,8 +1,8 @@
 package com.example.cinema.client.media.audio.rir;
 
 import com.example.cinema.CinemaLog;
-import com.example.cinema.client.media.audio.acoustics.room.AcousticRoom;
 import com.example.cinema.client.media.audio.acoustics.room.AcousticSurface;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneAnalysis;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -118,7 +118,7 @@ public final class ArdImpedanceModel {
 	 * Builds the six-wall model, or returns {@code null} when any wall is
 	 * missing material fractions or a DEF table.
 	 */
-	public static WallModel forRoom(AcousticRoom room, double lengthX,
+	public static WallModel forRoom(AcousticSceneAnalysis room, double lengthX,
 									double lengthY, double lengthZ) {
 		Map<String, double[][]> tables = tables();
 		if (tables.isEmpty()) {

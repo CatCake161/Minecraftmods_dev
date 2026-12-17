@@ -116,6 +116,11 @@ public final class LowFrequencyPath {
 		return pending != null || convolver.hasKernel();
 	}
 
+	/** Clears convolution history while keeping the loaded low RIR. */
+	public void resetState() {
+		convolver.reset();
+	}
+
 	public void reset() {
 		pending = null;
 		convolver.reset();

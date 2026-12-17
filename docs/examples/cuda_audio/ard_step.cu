@@ -14,8 +14,8 @@
 // dot product p . psi, reduced per block and atomically added to out[step].
 // The caller points `out` at the current sample, so no step index is needed.
 //
-// Build:
-//   nvcc -ptx -arch=sm_120 -o ard_step.ptx ard_step.cu
+// Build (portable sm_75 PTX target; verified with NVRTC 12.8):
+//   nvcc -ptx -arch=compute_75 -o ard_step.ptx ard_step.cu
 
 extern "C" __global__ void ardStep(
 	float* __restrict__ p,

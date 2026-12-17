@@ -4,9 +4,9 @@ import com.example.cinema.CinemaLog;
 import com.example.cinema.client.config.CinemaClientConfig;
 import net.fabricmc.loader.api.FabricLoader;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -128,31 +128,100 @@ public final class Ffmpeg {
 		throw new IOException(INSTALL_HINT);
 	}
 
+	static final int MAX_CAPTURE_BYTES = 256 * 1024;
+	private static final String TRUNCATED_MARKER = "\n[output truncated]";
+
 	static String runCapture(List<String> command, int timeoutSeconds) throws IOException {
-		Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-		StringBuilder output = new StringBuilder();
-		try (BufferedReader reader = new BufferedReader(
-			new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-			String line;
-			while ((line = reader.readLine()) != null) {
-				output.append(line).append('\n');
-			}
+		if (timeoutSeconds <= 0) {
+			throw new IllegalArgumentException("timeoutSeconds must be positive");
 		}
+		Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+		long deadlineNanos = System.nanoTime()
+			+ TimeUnit.SECONDS.toNanos(timeoutSeconds);
+		BoundedCapture capture = new BoundedCapture(MAX_CAPTURE_BYTES);
+		Thread drainer = new Thread(() -> drain(process.getInputStream(), capture),
+			"cinema-ffmpeg-capture");
+		drainer.setDaemon(true);
+		drainer.start();
 		try {
-			if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
-				process.destroyForcibly();
-				throw new IOException("FFmpeg command timed out: " + String.join(" ", command));
+			long remaining = Math.max(0L, deadlineNanos - System.nanoTime());
+			if (!process.waitFor(remaining, TimeUnit.NANOSECONDS)) {
+				throw new IOException("FFmpeg command timed out: "
+					+ String.join(" ", command));
 			}
+			long joinMillis = Math.max(1L,
+				TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
+			drainer.join(Math.min(joinMillis, 2_000L));
+			if (drainer.isAlive()) {
+				closeQuietly(process.getInputStream());
+			}
+			int exit = process.exitValue();
+			if (exit != 0) {
+				throw new IOException("FFmpeg command failed (" + exit + "): "
+					+ String.join(" ", command) + "\n" + capture.text());
+			}
+			return capture.text();
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
-			process.destroyForcibly();
 			throw new IOException("FFmpeg command interrupted", e);
+		} finally {
+			if (process.isAlive()) {
+				process.destroyForcibly();
+				try {
+					process.waitFor(1, TimeUnit.SECONDS);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+				}
+			}
+			closeQuietly(process.getInputStream());
+			closeQuietly(process.getOutputStream());
+			closeQuietly(process.getErrorStream());
 		}
-		if (process.exitValue() != 0) {
-			throw new IOException("FFmpeg command failed (" + process.exitValue() + "): "
-				+ String.join(" ", command) + "\n" + output);
+	}
+
+	private static void drain(InputStream input, BoundedCapture capture) {
+		byte[] buffer = new byte[8192];
+		try (InputStream stream = input) {
+			int read;
+			while ((read = stream.read(buffer)) != -1) {
+				capture.append(buffer, read);
+			}
+		} catch (IOException ignored) {
+			// The process was stopped or timed out; keep what was captured.
 		}
-		return output.toString();
+	}
+
+	private static void closeQuietly(java.io.Closeable closeable) {
+		try {
+			closeable.close();
+		} catch (IOException ignored) {
+			// Nothing useful can be done while cleaning up a capture.
+		}
+	}
+
+	private static final class BoundedCapture {
+		private final ByteArrayOutputStream output = new ByteArrayOutputStream();
+		private final int maxBytes;
+		private boolean truncated;
+
+		private BoundedCapture(int maxBytes) {
+			this.maxBytes = maxBytes;
+		}
+
+		private synchronized void append(byte[] data, int length) {
+			int remaining = maxBytes - output.size();
+			if (remaining > 0) {
+				output.write(data, 0, Math.min(remaining, length));
+			}
+			if (length > remaining) {
+				truncated = true;
+			}
+		}
+
+		private synchronized String text() {
+			return output.toString(StandardCharsets.UTF_8)
+				+ (truncated ? TRUNCATED_MARKER : "");
+		}
 	}
 
 	public static VideoInfo probeVideo(Path file) throws IOException {

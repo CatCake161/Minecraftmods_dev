@@ -36,6 +36,11 @@ public final class MediaKey {
 		if (raw == null) {
 			return null;
 		}
+		for (int i = 0; i < raw.length(); i++) {
+			if (Character.isISOControl(raw.charAt(i))) {
+				return null;
+			}
+		}
 		String value = raw.trim().replace('\\', '/');
 		if (value.isEmpty() || value.length() > MAX_LENGTH) {
 			return null;
@@ -46,7 +51,8 @@ public final class MediaKey {
 		String[] parts = value.split("/", -1);
 		StringBuilder normalized = new StringBuilder(value.length());
 		for (String part : parts) {
-			if (part.isEmpty() || ".".equals(part) || "..".equals(part)) {
+			if (part.isEmpty() || ".".equals(part) || "..".equals(part)
+				|| part.endsWith(".") || part.endsWith(" ")) {
 				return null;
 			}
 			if (normalized.length() > 0) {

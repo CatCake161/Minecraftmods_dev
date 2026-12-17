@@ -9,12 +9,9 @@ import java.util.List;
 /**
  * One validated higher-order specular path.
  *
- * <p>This is the geometry-spike counterpart of {@link ReflectionTap}. It keeps
- * the full plane sequence, all reflection points and the material hit at each
- * bounce. The path is not connected to the audio engine yet; it exists to
- * measure how many second/third-order paths survive bounds, wall and
- * visibility checks before deciding whether a per-tap source pool or a late
- * reflection bus is the right renderer.
+ * <p>This is the higher-order path counterpart of {@link ReflectionTap}. It
+ * keeps the full plane sequence, all reflection points and the material hit at
+ * each bounce for the geometric late-field and premium reflection paths.
  *
  * <p>{@code gain} is the specular pressure product including the scattering
  * attenuation when enabled; {@code scatteredGain} is the lumped diffuse

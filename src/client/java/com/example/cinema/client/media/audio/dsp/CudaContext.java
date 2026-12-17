@@ -15,6 +15,7 @@ import java.io.InputStream;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 
 /**
  * Process-wide CUDA driver context shared by every {@link CudaFirBackend}.
@@ -89,6 +90,8 @@ final class CudaContext {
 
 		int cuModuleLoadData(PointerByReference module, Pointer image);
 
+		int cuModuleUnload(Pointer module);
+
 		int cuModuleGetFunction(PointerByReference function, Pointer module,
 								String name);
 
@@ -108,51 +111,65 @@ final class CudaContext {
 
 	/** Creates the shared context/module once. Safe to call from any thread. */
 	static boolean ensureInitialized() {
+		return ensureInitialized(CudaContext::loadDriver);
+	}
+
+	/** Package-private driver-loader seam for pure lifecycle tests. */
+	static boolean ensureInitialized(Supplier<CudaDriver> loader) {
 		synchronized (INIT_LOCK) {
 			if (initialized) {
 				return available;
 			}
-			initialized = true;
 			long started = System.nanoTime();
+			CudaDriver loaded = null;
+			PointerByReference created = null;
 			try {
-				driver = loadDriver();
-				check(driver.cuInit(0), "cuInit");
+				loaded = loader.get();
+				driver = loaded;
+				check(loaded.cuInit(0), "cuInit");
 				IntByReference count = new IntByReference();
-				check(driver.cuDeviceGetCount(count), "cuDeviceGetCount");
+				check(loaded.cuDeviceGetCount(count), "cuDeviceGetCount");
 				if (count.getValue() <= 0) {
 					throw new IllegalStateException("no CUDA devices");
 				}
 				IntByReference device = new IntByReference();
-				check(driver.cuDeviceGet(device, 0), "cuDeviceGet");
+				check(loaded.cuDeviceGet(device, 0), "cuDeviceGet");
 
-				context = new PointerByReference();
-				check(driver.cuCtxCreateV2(context, 0, device.getValue()),
+				created = new PointerByReference();
+				check(loaded.cuCtxCreateV2(created, 0, device.getValue()),
 					"cuCtxCreate");
 				Memory ptx = loadPtx(PTX_RESOURCE);
 				PointerByReference module = new PointerByReference();
-				check(driver.cuModuleLoadData(module, ptx), "cuModuleLoadData");
+				check(loaded.cuModuleLoadData(module, ptx), "cuModuleLoadData");
 				PointerByReference fn = new PointerByReference();
-				check(driver.cuModuleGetFunction(fn, module.getValue(), "fir_conv"),
+				check(loaded.cuModuleGetFunction(fn, module.getValue(), "fir_conv"),
 					"cuModuleGetFunction");
-				function = fn.getValue();
 
 				Memory deviceName = new Memory(256);
-				driver.cuDeviceGetName(deviceName, 256, device.getValue());
+				loaded.cuDeviceGetName(deviceName, 256, device.getValue());
 				CinemaLog.info(CinemaLog.AUDIO,
 					"CUDA context ready: {} ({} ms)",
 					deviceName.getString(0), String.format(Locale.ROOT, "%.0f",
 						(System.nanoTime() - started) / 1.0e6));
+				context = created;
+				function = fn.getValue();
 				available = true;
-				driver.cuCtxSetCurrent(null);
+				initialized = true;
+				try {
+					loaded.cuCtxSetCurrent(null);
+				} catch (Throwable ignored) {
+					// The context stays usable; entry points set it explicitly.
+				}
 			} catch (Throwable t) {
 				available = false;
+				initialized = false;
 				CinemaLog.warn(CinemaLog.AUDIO,
 					"CUDA context unavailable: {}", t.toString());
-				if (driver != null && context != null) {
-					driver.cuCtxDestroyV2(context.getValue());
-				}
+				destroyContextQuietly(loaded, created == null
+					? null : created.getValue());
 				context = null;
 				function = null;
+				driver = null;
 			}
 			return available;
 		}
@@ -171,7 +188,6 @@ final class CudaContext {
 			if (rtInitialized) {
 				return rtAvailable;
 			}
-			rtInitialized = true;
 			// Module loading touches the shared primary context. Hold GPU_LOCK
 			// so it cannot overlap a FIR batch or trajectory pass running on
 			// another thread (CUDA driver calls on one context are serialized
@@ -179,22 +195,21 @@ final class CudaContext {
 			GPU_LOCK.lock();
 			try {
 				driver.cuCtxSetCurrent(context.getValue());
-				Memory ptx = loadPtx(RT_PTX_RESOURCE);
-				PointerByReference module = new PointerByReference();
-				check(driver.cuModuleLoadData(module, ptx), "cuModuleLoadData(rt)");
-				PointerByReference fn = new PointerByReference();
-				check(driver.cuModuleGetFunction(fn, module.getValue(), "rt_trace"),
-					"cuModuleGetFunction(rt)");
-				rtFunction = fn.getValue();
+				rtFunction = loadFunction(RT_PTX_RESOURCE, "rt_trace",
+					"cuModuleLoadData(rt)", "cuModuleGetFunction(rt)");
 				rtAvailable = true;
+				rtInitialized = true;
 				CinemaLog.info(CinemaLog.AUDIO, "CUDA ray tracer ready");
 			} catch (Throwable t) {
+				rtFunction = null;
 				rtAvailable = false;
 				CinemaLog.warn(CinemaLog.AUDIO,
 					"CUDA ray tracer unavailable: {}", t.toString());
 			} finally {
 				try {
-					driver.cuCtxSetCurrent(null);
+					if (driver != null) {
+						driver.cuCtxSetCurrent(null);
+					}
 				} finally {
 					GPU_LOCK.unlock();
 				}
@@ -216,28 +231,26 @@ final class CudaContext {
 			if (specularInitialized) {
 				return specularAvailable;
 			}
-			specularInitialized = true;
 			GPU_LOCK.lock();
 			try {
 				driver.cuCtxSetCurrent(context.getValue());
-				Memory ptx = loadPtx(SPECULAR_PTX_RESOURCE);
-				PointerByReference module = new PointerByReference();
-				check(driver.cuModuleLoadData(module, ptx),
-					"cuModuleLoadData(specular)");
-				PointerByReference fn = new PointerByReference();
-				check(driver.cuModuleGetFunction(fn, module.getValue(),
-					"rt_specular"), "cuModuleGetFunction(specular)");
-				specularFunction = fn.getValue();
+				specularFunction = loadFunction(SPECULAR_PTX_RESOURCE,
+					"rt_specular", "cuModuleLoadData(specular)",
+					"cuModuleGetFunction(specular)");
 				specularAvailable = true;
+				specularInitialized = true;
 				CinemaLog.info(CinemaLog.AUDIO,
 					"CUDA specular solver ready");
 			} catch (Throwable t) {
+				specularFunction = null;
 				specularAvailable = false;
 				CinemaLog.warn(CinemaLog.AUDIO,
 					"CUDA specular solver unavailable: {}", t.toString());
 			} finally {
 				try {
-					driver.cuCtxSetCurrent(null);
+					if (driver != null) {
+						driver.cuCtxSetCurrent(null);
+					}
 				} finally {
 					GPU_LOCK.unlock();
 				}
@@ -259,28 +272,25 @@ final class CudaContext {
 			if (ardInitialized) {
 				return ardAvailable;
 			}
-			ardInitialized = true;
 			GPU_LOCK.lock();
 			try {
 				driver.cuCtxSetCurrent(context.getValue());
-				Memory ptx = loadPtx(ARD_PTX_RESOURCE);
-				PointerByReference module = new PointerByReference();
-				check(driver.cuModuleLoadData(module, ptx),
-					"cuModuleLoadData(ard)");
-				PointerByReference fn = new PointerByReference();
-				check(driver.cuModuleGetFunction(fn, module.getValue(),
-					"ardStep"), "cuModuleGetFunction(ard)");
-				ardFunction = fn.getValue();
+				ardFunction = loadFunction(ARD_PTX_RESOURCE, "ardStep",
+					"cuModuleLoadData(ard)", "cuModuleGetFunction(ard)");
 				ardAvailable = true;
+				ardInitialized = true;
 				CinemaLog.info(CinemaLog.AUDIO,
 					"CUDA ARD solver ready");
 			} catch (Throwable t) {
+				ardFunction = null;
 				ardAvailable = false;
 				CinemaLog.warn(CinemaLog.AUDIO,
 					"CUDA ARD solver unavailable: {}", t.toString());
 			} finally {
 				try {
-					driver.cuCtxSetCurrent(null);
+					if (driver != null) {
+						driver.cuCtxSetCurrent(null);
+					}
 				} finally {
 					GPU_LOCK.unlock();
 				}
@@ -315,7 +325,40 @@ final class CudaContext {
 
 	static void releaseCurrent() {
 		if (driver != null) {
-			driver.cuCtxSetCurrent(null);
+			try {
+				driver.cuCtxSetCurrent(null);
+			} catch (Throwable ignored) {
+				// Best-effort context detach.
+			}
+		}
+	}
+
+	/** Detaches and destroys a context without masking the original failure. */
+	static void destroyContextQuietly(CudaDriver cuda, Pointer context) {
+		if (cuda == null || context == null) {
+			return;
+		}
+		try {
+			cuda.cuCtxSetCurrent(null);
+		} catch (Throwable ignored) {
+			// Best-effort context detach.
+		}
+		try {
+			cuda.cuCtxDestroyV2(context);
+		} catch (Throwable ignored) {
+			// Best-effort context teardown.
+		}
+	}
+
+	/** Frees a device allocation without masking cleanup failures. */
+	static void freeQuietly(CudaDriver cuda, long pointer) {
+		if (cuda == null || pointer == 0) {
+			return;
+		}
+		try {
+			cuda.cuMemFreeV2(pointer);
+		} catch (Throwable ignored) {
+			// Best-effort device allocation release.
 		}
 	}
 
@@ -357,6 +400,27 @@ final class CudaContext {
 		} catch (UnsatisfiedLinkError first) {
 			return Native.load("libcuda.so.1", CudaDriver.class, options);
 		}
+	}
+
+	private static Pointer loadFunction(String resource, String functionName,
+										String loadCall, String getCall)
+		throws IOException {
+		Memory ptx = loadPtx(resource);
+		PointerByReference module = new PointerByReference();
+		check(driver.cuModuleLoadData(module, ptx), loadCall);
+		PointerByReference fn = new PointerByReference();
+		try {
+			check(driver.cuModuleGetFunction(fn, module.getValue(), functionName),
+				getCall);
+		} catch (RuntimeException | Error t) {
+			try {
+				driver.cuModuleUnload(module.getValue());
+			} catch (Throwable ignored) {
+				// The module will be released with its context.
+			}
+			throw t;
+		}
+		return fn.getValue();
 	}
 
 	private static Memory loadPtx(String resource) throws IOException {

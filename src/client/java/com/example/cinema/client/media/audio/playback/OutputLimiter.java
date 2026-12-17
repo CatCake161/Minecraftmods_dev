@@ -117,7 +117,8 @@ public final class OutputLimiter {
 	/**
 	 * Peak magnitude of one mono block. When the OpenAL upload path is 16-bit,
 	 * samples above unity are already clipped by the uploader, so the peak is
-	 * clamped to match what actually reaches the mixer.
+	 * clamped to match what actually reaches the mixer. Non-finite samples are
+	 * treated as clipping rather than ignored.
 	 */
 	public static float blockPeak(float[] samples, int frames, boolean clipToUnity) {
 		float peak = 0.0f;
@@ -125,7 +126,9 @@ public final class OutputLimiter {
 		for (int i = 0; i < count; i++) {
 			float value = samples[i];
 			if (!Float.isFinite(value)) {
-				continue;
+				// Never treat NaN/Inf as silence: react as a worst-case
+				// clipping peak (clipped to unity for the 16-bit path).
+				return clipToUnity ? 1.0f : Float.MAX_VALUE;
 			}
 			float magnitude = Math.abs(value);
 			if (clipToUnity && magnitude > 1.0f) {

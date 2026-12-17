@@ -4,6 +4,7 @@ import com.example.cinema.block.entity.AvReceiverBlockEntity;
 import com.example.cinema.block.entity.SpeakerBlockEntity;
 import com.example.cinema.item.RemoteBinding;
 import com.example.cinema.item.RemoteControlAccess;
+import com.example.cinema.util.CinemaValidation;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -36,6 +37,14 @@ public final class SpeakerLevelHandler {
 			error(player, "No AV receiver at " + receiverPos.toShortString());
 			return;
 		}
+		if (!validLevel(payload.levelDb())) {
+			error(player, "Invalid speaker level");
+			return;
+		}
+		if (!level.isLoaded(speakerPos)) {
+			error(player, "Speaker is not loaded");
+			return;
+		}
 		if (!receiver.speakerTargets().contains(speakerPos)) {
 			error(player, "Speaker is not linked to this receiver");
 			return;
@@ -47,6 +56,11 @@ public final class SpeakerLevelHandler {
 			return;
 		}
 		speaker.setLevelDb(payload.levelDb());
+	}
+
+	static boolean validLevel(double levelDb) {
+		return CinemaValidation.inRange(levelDb, SpeakerBlockEntity.MIN_LEVEL_DB,
+			SpeakerBlockEntity.MAX_LEVEL_DB);
 	}
 
 	private static void error(ServerPlayer player, String message) {

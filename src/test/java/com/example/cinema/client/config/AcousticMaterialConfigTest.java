@@ -8,6 +8,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -55,13 +56,39 @@ class AcousticMaterialConfigTest {
 	}
 
 	@Test
-	void missingFileWritesDefaults() {
+	void missingFileWritesDefaults() throws Exception {
 		Path file = tempDir.resolve("new-materials.json");
 
 		assertTrue(AcousticMaterialConfig.load(file, false));
 		assertTrue(Files.isRegularFile(file));
 		assertEquals(AcousticMaterials.defaultsSnapshot().get("default").mid(),
 			AcousticMaterials.defaultMaterial().mid(), 1.0e-9);
+		try (Stream<Path> files = Files.list(tempDir)) {
+			assertEquals(1, files.count());
+		}
+	}
+
+	@Test
+	void defaultWriteFailureIsReported() throws Exception {
+		Path blockedParent = tempDir.resolve("blocked-parent");
+		Files.writeString(blockedParent, "not a directory");
+		Path file = blockedParent.resolve("new-materials.json");
+
+		assertFalse(AcousticMaterialConfig.load(file, false));
+		assertFalse(AcousticMaterialConfig.writeDefaults(file));
+		assertFalse(Files.isRegularFile(file));
+	}
+
+	@Test
+	void writeDefaultsAtomicallyReplacesExistingFile() throws Exception {
+		Path file = tempDir.resolve("materials.json");
+		Files.writeString(file, "{ stale");
+
+		assertTrue(AcousticMaterialConfig.writeDefaults(file));
+		assertTrue(Files.readString(file).contains("\"materials\""));
+		try (Stream<Path> files = Files.list(tempDir)) {
+			assertEquals(1, files.count());
+		}
 	}
 
 	@Test

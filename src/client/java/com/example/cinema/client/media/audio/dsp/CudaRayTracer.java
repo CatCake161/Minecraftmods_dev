@@ -200,6 +200,7 @@ public final class CudaRayTracer implements AutoCloseable {
 	private float oy;
 	private float oz;
 	private boolean warned;
+	private volatile boolean closed;
 
 	/** True when the driver, context and RT module are all usable. */
 	public static boolean available() {
@@ -212,50 +213,65 @@ public final class CudaRayTracer implements AutoCloseable {
 
 	/** Uploads the voxel occupancy, reflectivity and scattering grids. */
 	public void upload(AcousticVoxelGrid grid) {
-		if (grid == null || !available()) {
+		if (grid == null || closed || !available()) {
 			return;
 		}
 		int cells = grid.cellCount();
 		CudaContext.lock();
 		try {
+			if (closed) {
+				return;
+			}
 			CudaContext.setCurrent();
 			CudaContext.CudaDriver driver = CudaContext.driver();
-			if (dSolid == 0 || cells > gridCells) {
-				freeGrid(driver);
-				dSolid = alloc(driver, cells);
-				dReflect = alloc(driver, (long) cells * Float.BYTES);
-				dScatter = alloc(driver, (long) cells * Float.BYTES);
-				dHigh = alloc(driver, (long) cells * Float.BYTES);
-				dMaterialGrid = alloc(driver, (long) cells * Integer.BYTES);
-				gridCells = cells;
+			boolean modified = false;
+			try {
+				if (dSolid == 0 || cells > gridCells) {
+					freeGrid(driver);
+					modified = true;
+					dSolid = alloc(driver, cells);
+					dReflect = alloc(driver, (long) cells * Float.BYTES);
+					dScatter = alloc(driver, (long) cells * Float.BYTES);
+					dHigh = alloc(driver, (long) cells * Float.BYTES);
+					dMaterialGrid = alloc(driver, (long) cells * Integer.BYTES);
+					gridCells = cells;
+				} else {
+					modified = true;
+				}
+				Memory hSolid = new Memory(cells);
+				hSolid.write(0, grid.solid, 0, cells);
+				CudaContext.check(driver.cuMemcpyHtoDV2(dSolid, hSolid, cells),
+					"cuMemcpyHtoD(solid)");
+				Memory hReflect = new Memory((long) cells * Float.BYTES);
+				hReflect.write(0, grid.reflect, 0, cells);
+				CudaContext.check(driver.cuMemcpyHtoDV2(dReflect, hReflect,
+					(long) cells * Float.BYTES), "cuMemcpyHtoD(reflect)");
+				Memory hScatter = new Memory((long) cells * Float.BYTES);
+				hScatter.write(0, grid.scatter, 0, cells);
+				CudaContext.check(driver.cuMemcpyHtoDV2(dScatter, hScatter,
+					(long) cells * Float.BYTES), "cuMemcpyHtoD(scatter)");
+				Memory hHigh = new Memory((long) cells * Float.BYTES);
+				hHigh.write(0, grid.high, 0, cells);
+				CudaContext.check(driver.cuMemcpyHtoDV2(dHigh, hHigh,
+					(long) cells * Float.BYTES), "cuMemcpyHtoD(high)");
+				Memory hMaterial = new Memory((long) cells * Integer.BYTES);
+				hMaterial.write(0, grid.materialId, 0, cells);
+				CudaContext.check(driver.cuMemcpyHtoDV2(dMaterialGrid, hMaterial,
+					(long) cells * Integer.BYTES),
+					"cuMemcpyHtoD(material)");
+				uploadMaterialBands(driver, grid);
+				this.sx = grid.sizeX;
+				this.sy = grid.sizeY;
+				this.sz = grid.sizeZ;
+				this.ox = grid.originX;
+				this.oy = grid.originY;
+				this.oz = grid.originZ;
+			} catch (RuntimeException | Error t) {
+				if (modified) {
+					freeGrid(driver);
+				}
+				throw t;
 			}
-			Memory hSolid = new Memory(cells);
-			hSolid.write(0, grid.solid, 0, cells);
-			CudaContext.check(driver.cuMemcpyHtoDV2(dSolid, hSolid, cells),
-				"cuMemcpyHtoD(solid)");
-			Memory hReflect = new Memory((long) cells * Float.BYTES);
-			hReflect.write(0, grid.reflect, 0, cells);
-			CudaContext.check(driver.cuMemcpyHtoDV2(dReflect, hReflect,
-				(long) cells * Float.BYTES), "cuMemcpyHtoD(reflect)");
-			Memory hScatter = new Memory((long) cells * Float.BYTES);
-			hScatter.write(0, grid.scatter, 0, cells);
-			CudaContext.check(driver.cuMemcpyHtoDV2(dScatter, hScatter,
-				(long) cells * Float.BYTES), "cuMemcpyHtoD(scatter)");
-			Memory hHigh = new Memory((long) cells * Float.BYTES);
-			hHigh.write(0, grid.high, 0, cells);
-			CudaContext.check(driver.cuMemcpyHtoDV2(dHigh, hHigh,
-				(long) cells * Float.BYTES), "cuMemcpyHtoD(high)");
-			Memory hMaterial = new Memory((long) cells * Integer.BYTES);
-			hMaterial.write(0, grid.materialId, 0, cells);
-			CudaContext.check(driver.cuMemcpyHtoDV2(dMaterialGrid, hMaterial,
-				(long) cells * Integer.BYTES), "cuMemcpyHtoD(material)");
-			uploadMaterialBands(driver, grid);
-			this.sx = grid.sizeX;
-			this.sy = grid.sizeY;
-			this.sz = grid.sizeZ;
-			this.ox = grid.originX;
-			this.oy = grid.originY;
-			this.oz = grid.originZ;
 		} finally {
 			CudaContext.releaseCurrent();
 			CudaContext.unlock();
@@ -276,11 +292,11 @@ public final class CudaRayTracer implements AutoCloseable {
 	private void uploadMaterialBands(CudaContext.CudaDriver driver,
 									 AcousticVoxelGrid grid) {
 		if (dMatBand != 0) {
-			driver.cuMemFreeV2(dMatBand);
+			CudaContext.freeQuietly(driver, dMatBand);
 			dMatBand = 0;
 		}
+		matBandCount = 0;
 		int count = grid.materials == null ? 0 : grid.materials.size();
-		matBandCount = count;
 		if (count <= 0) {
 			return;
 		}
@@ -297,6 +313,7 @@ public final class CudaRayTracer implements AutoCloseable {
 		}
 		CudaContext.check(driver.cuMemcpyHtoDV2(dMatBand, table,
 			floats * Float.BYTES), "cuMemcpyHtoD(matBand)");
+		matBandCount = count;
 	}
 
 	/**
@@ -408,6 +425,9 @@ public final class CudaRayTracer implements AutoCloseable {
 									  List<Speaker> speakers,
 									  float rayOffset, int minOrder,
 									  int normMode, float[] airAlpha) {
+		if (closed) {
+			return new TraceResult(new Hit[0], null);
+		}
 		if (!hasGrid() || !available() || rays <= 0 || bounces <= 0) {
 			return new TraceResult(new Hit[0], null);
 		}
@@ -425,6 +445,9 @@ public final class CudaRayTracer implements AutoCloseable {
 		Hit[] hits = new Hit[slots];
 		CudaContext.lock();
 		try {
+			if (closed || !hasGrid()) {
+				return new TraceResult(new Hit[0], null);
+			}
 			CudaContext.setCurrent();
 			CudaContext.CudaDriver driver = CudaContext.driver();
 			ensureOutput(driver, slots, count);
@@ -632,30 +655,47 @@ public final class CudaRayTracer implements AutoCloseable {
 		}
 		if (dSpeakers == 0 || count > speakerCapacity) {
 			freeSpeakers(driver);
-			speakerCapacity = Math.max(32, count);
-			dSpeakers = alloc(driver, (long) speakerCapacity * 3L * Float.BYTES);
-			dSpeakerChannels = alloc(driver,
-				(long) speakerCapacity * Integer.BYTES);
-			dSpeakerGains = alloc(driver,
-				(long) speakerCapacity * Float.BYTES);
+			int capacity = Math.max(32, count);
+			long posPtr = 0;
+			long chanPtr = 0;
+			long gainPtr = 0;
+			try {
+				posPtr = alloc(driver, (long) capacity * 3L * Float.BYTES);
+				chanPtr = alloc(driver, (long) capacity * Integer.BYTES);
+				gainPtr = alloc(driver, (long) capacity * Float.BYTES);
+			} catch (RuntimeException | Error t) {
+				CudaContext.freeQuietly(driver, posPtr);
+				CudaContext.freeQuietly(driver, chanPtr);
+				CudaContext.freeQuietly(driver, gainPtr);
+				throw t;
+			}
+			dSpeakers = posPtr;
+			dSpeakerChannels = chanPtr;
+			dSpeakerGains = gainPtr;
+			speakerCapacity = capacity;
 		}
-		Memory hPos = new Memory((long) count * 3L * Float.BYTES);
-		Memory hChan = new Memory((long) count * Integer.BYTES);
-		Memory hGain = new Memory((long) count * Float.BYTES);
-		for (int i = 0; i < count; i++) {
-			Speaker speaker = speakers.get(i);
-			hPos.setFloat((long) i * 3L * Float.BYTES, speaker.x());
-			hPos.setFloat(((long) i * 3L + 1L) * Float.BYTES, speaker.y());
-			hPos.setFloat(((long) i * 3L + 2L) * Float.BYTES, speaker.z());
-			hChan.setInt((long) i * Integer.BYTES, speaker.channel());
-			hGain.setFloat((long) i * Float.BYTES, speaker.gain());
+		try {
+			Memory hPos = new Memory((long) count * 3L * Float.BYTES);
+			Memory hChan = new Memory((long) count * Integer.BYTES);
+			Memory hGain = new Memory((long) count * Float.BYTES);
+			for (int i = 0; i < count; i++) {
+				Speaker speaker = speakers.get(i);
+				hPos.setFloat((long) i * 3L * Float.BYTES, speaker.x());
+				hPos.setFloat(((long) i * 3L + 1L) * Float.BYTES, speaker.y());
+				hPos.setFloat(((long) i * 3L + 2L) * Float.BYTES, speaker.z());
+				hChan.setInt((long) i * Integer.BYTES, speaker.channel());
+				hGain.setFloat((long) i * Float.BYTES, speaker.gain());
+			}
+			CudaContext.check(driver.cuMemcpyHtoDV2(dSpeakers, hPos,
+				(long) count * 3L * Float.BYTES), "cuMemcpyHtoD(spPos)");
+			CudaContext.check(driver.cuMemcpyHtoDV2(dSpeakerChannels, hChan,
+				(long) count * Integer.BYTES), "cuMemcpyHtoD(spChan)");
+			CudaContext.check(driver.cuMemcpyHtoDV2(dSpeakerGains, hGain,
+				(long) count * Float.BYTES), "cuMemcpyHtoD(spGain)");
+		} catch (RuntimeException | Error t) {
+			freeSpeakers(driver);
+			throw t;
 		}
-		CudaContext.check(driver.cuMemcpyHtoDV2(dSpeakers, hPos,
-			(long) count * 3L * Float.BYTES), "cuMemcpyHtoD(spPos)");
-		CudaContext.check(driver.cuMemcpyHtoDV2(dSpeakerChannels, hChan,
-			(long) count * Integer.BYTES), "cuMemcpyHtoD(spChan)");
-		CudaContext.check(driver.cuMemcpyHtoDV2(dSpeakerGains, hGain,
-			(long) count * Float.BYTES), "cuMemcpyHtoD(spGain)");
 	}
 
 	private void ensureOutput(CudaContext.CudaDriver driver, int slots,
@@ -666,23 +706,66 @@ public final class CudaRayTracer implements AutoCloseable {
 			return;
 		}
 		freeOutput(driver);
+		long delay = 0;
+		long dir = 0;
+		long energy = 0;
+		long chan = 0;
+		long chanDelay = 0;
+		long hit = 0;
+		long spk = 0;
+		long spkDelay = 0;
+		long highOut = 0;
+		long materialOut = 0;
+		long outBands = 0;
+		long airAlpha = 0;
+		long edr = 0;
+		try {
+			delay = alloc(driver, (long) slots * Float.BYTES);
+			dir = alloc(driver, (long) slots * 3L * Float.BYTES);
+			energy = alloc(driver, (long) slots * Float.BYTES);
+			chan = alloc(driver, (long) slots * 6L * Float.BYTES);
+			chanDelay = alloc(driver, (long) slots * 6L * Float.BYTES);
+			hit = alloc(driver, (long) slots * 3L * Float.BYTES);
+			spk = alloc(driver, (long) slots * stride * Float.BYTES);
+			spkDelay = alloc(driver, (long) slots * stride * Float.BYTES);
+			highOut = alloc(driver, (long) slots * Float.BYTES);
+			materialOut = alloc(driver, (long) slots * Integer.BYTES);
+			outBands = alloc(driver, (long) slots
+				* HighFrequencyBands.COUNT * Float.BYTES);
+			airAlpha = alloc(driver,
+				(long) HighFrequencyBands.COUNT * Float.BYTES);
+			edr = alloc(driver, (long) EDR_VALUES * Float.BYTES);
+		} catch (RuntimeException | Error t) {
+			CudaContext.freeQuietly(driver, delay);
+			CudaContext.freeQuietly(driver, dir);
+			CudaContext.freeQuietly(driver, energy);
+			CudaContext.freeQuietly(driver, chan);
+			CudaContext.freeQuietly(driver, chanDelay);
+			CudaContext.freeQuietly(driver, hit);
+			CudaContext.freeQuietly(driver, spk);
+			CudaContext.freeQuietly(driver, spkDelay);
+			CudaContext.freeQuietly(driver, highOut);
+			CudaContext.freeQuietly(driver, materialOut);
+			CudaContext.freeQuietly(driver, outBands);
+			CudaContext.freeQuietly(driver, airAlpha);
+			CudaContext.freeQuietly(driver, edr);
+			throw t;
+		}
+		dDelay = delay;
+		dDir = dir;
+		dEnergy = energy;
+		dChan = chan;
+		dChanDelay = chanDelay;
+		dHit = hit;
+		dSpk = spk;
+		dSpkDelay = spkDelay;
+		dHighOut = highOut;
+		dMaterialOut = materialOut;
+		dOutBands = outBands;
+		dAirAlpha = airAlpha;
+		dEdr = edr;
 		outSlots = slots;
 		speakerOutStride = stride;
-		dDelay = alloc(driver, (long) slots * Float.BYTES);
-		dDir = alloc(driver, (long) slots * 3L * Float.BYTES);
-		dEnergy = alloc(driver, (long) slots * Float.BYTES);
-		dChan = alloc(driver, (long) slots * 6L * Float.BYTES);
-		dChanDelay = alloc(driver, (long) slots * 6L * Float.BYTES);
-		dHit = alloc(driver, (long) slots * 3L * Float.BYTES);
-		dSpk = alloc(driver, (long) slots * stride * Float.BYTES);
-		dSpkDelay = alloc(driver, (long) slots * stride * Float.BYTES);
-		dHighOut = alloc(driver, (long) slots * Float.BYTES);
-		dMaterialOut = alloc(driver, (long) slots * Integer.BYTES);
-		dOutBands = alloc(driver, (long) slots
-			* HighFrequencyBands.COUNT * Float.BYTES);
-		dAirAlpha = alloc(driver,
-			(long) HighFrequencyBands.COUNT * Float.BYTES);
-		dEdr = alloc(driver, (long) EDR_VALUES * Float.BYTES);
 	}
 
 	private static long alloc(CudaContext.CudaDriver driver, long bytes) {
@@ -721,109 +804,75 @@ public final class CudaRayTracer implements AutoCloseable {
 	}
 
 	private void freeGrid(CudaContext.CudaDriver driver) {
-		if (dSolid != 0) {
-			driver.cuMemFreeV2(dSolid);
-			dSolid = 0;
-		}
-		if (dReflect != 0) {
-			driver.cuMemFreeV2(dReflect);
-			dReflect = 0;
-		}
-		if (dScatter != 0) {
-			driver.cuMemFreeV2(dScatter);
-			dScatter = 0;
-		}
-		if (dHigh != 0) {
-			driver.cuMemFreeV2(dHigh);
-			dHigh = 0;
-		}
-		if (dMaterialGrid != 0) {
-			driver.cuMemFreeV2(dMaterialGrid);
-			dMaterialGrid = 0;
-		}
-		if (dMatBand != 0) {
-			driver.cuMemFreeV2(dMatBand);
-			dMatBand = 0;
-		}
+		CudaContext.freeQuietly(driver, dSolid);
+		dSolid = 0;
+		CudaContext.freeQuietly(driver, dReflect);
+		dReflect = 0;
+		CudaContext.freeQuietly(driver, dScatter);
+		dScatter = 0;
+		CudaContext.freeQuietly(driver, dHigh);
+		dHigh = 0;
+		CudaContext.freeQuietly(driver, dMaterialGrid);
+		dMaterialGrid = 0;
+		CudaContext.freeQuietly(driver, dMatBand);
+		dMatBand = 0;
 		matBandCount = 0;
 		gridCells = 0;
+		sx = 0;
+		sy = 0;
+		sz = 0;
+		ox = 0.0f;
+		oy = 0.0f;
+		oz = 0.0f;
 	}
 
 	private void freeOutput(CudaContext.CudaDriver driver) {
-		if (dDelay != 0) {
-			driver.cuMemFreeV2(dDelay);
-			dDelay = 0;
-		}
-		if (dDir != 0) {
-			driver.cuMemFreeV2(dDir);
-			dDir = 0;
-		}
-		if (dEnergy != 0) {
-			driver.cuMemFreeV2(dEnergy);
-			dEnergy = 0;
-		}
-		if (dChan != 0) {
-			driver.cuMemFreeV2(dChan);
-			dChan = 0;
-		}
-		if (dChanDelay != 0) {
-			driver.cuMemFreeV2(dChanDelay);
-			dChanDelay = 0;
-		}
-		if (dHighOut != 0) {
-			driver.cuMemFreeV2(dHighOut);
-			dHighOut = 0;
-		}
-		if (dMaterialOut != 0) {
-			driver.cuMemFreeV2(dMaterialOut);
-			dMaterialOut = 0;
-		}
-		if (dOutBands != 0) {
-			driver.cuMemFreeV2(dOutBands);
-			dOutBands = 0;
-		}
-		if (dHit != 0) {
-			driver.cuMemFreeV2(dHit);
-			dHit = 0;
-		}
-		if (dSpk != 0) {
-			driver.cuMemFreeV2(dSpk);
-			dSpk = 0;
-		}
-		if (dSpkDelay != 0) {
-			driver.cuMemFreeV2(dSpkDelay);
-			dSpkDelay = 0;
-		}
-		if (dAirAlpha != 0) {
-			driver.cuMemFreeV2(dAirAlpha);
-			dAirAlpha = 0;
-		}
-		if (dEdr != 0) {
-			driver.cuMemFreeV2(dEdr);
-			dEdr = 0;
-		}
+		CudaContext.freeQuietly(driver, dDelay);
+		dDelay = 0;
+		CudaContext.freeQuietly(driver, dDir);
+		dDir = 0;
+		CudaContext.freeQuietly(driver, dEnergy);
+		dEnergy = 0;
+		CudaContext.freeQuietly(driver, dChan);
+		dChan = 0;
+		CudaContext.freeQuietly(driver, dChanDelay);
+		dChanDelay = 0;
+		CudaContext.freeQuietly(driver, dHighOut);
+		dHighOut = 0;
+		CudaContext.freeQuietly(driver, dMaterialOut);
+		dMaterialOut = 0;
+		CudaContext.freeQuietly(driver, dOutBands);
+		dOutBands = 0;
+		CudaContext.freeQuietly(driver, dHit);
+		dHit = 0;
+		CudaContext.freeQuietly(driver, dSpk);
+		dSpk = 0;
+		CudaContext.freeQuietly(driver, dSpkDelay);
+		dSpkDelay = 0;
+		CudaContext.freeQuietly(driver, dAirAlpha);
+		dAirAlpha = 0;
+		CudaContext.freeQuietly(driver, dEdr);
+		dEdr = 0;
 		outSlots = 0;
 		speakerOutStride = 0;
 	}
 
 	private void freeSpeakers(CudaContext.CudaDriver driver) {
-		if (dSpeakers != 0) {
-			driver.cuMemFreeV2(dSpeakers);
-			dSpeakers = 0;
-		}
-		if (dSpeakerChannels != 0) {
-			driver.cuMemFreeV2(dSpeakerChannels);
-			dSpeakerChannels = 0;
-		}
-		if (dSpeakerGains != 0) {
-			driver.cuMemFreeV2(dSpeakerGains);
-			dSpeakerGains = 0;
-		}
+		CudaContext.freeQuietly(driver, dSpeakers);
+		dSpeakers = 0;
+		CudaContext.freeQuietly(driver, dSpeakerChannels);
+		dSpeakerChannels = 0;
+		CudaContext.freeQuietly(driver, dSpeakerGains);
+		dSpeakerGains = 0;
 		speakerCapacity = 0;
 	}
 
 	@Override
 	public void close() {
+		if (closed) {
+			return;
+		}
+		closed = true;
 		if (!available()) {
 			return;
 		}

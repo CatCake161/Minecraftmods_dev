@@ -123,6 +123,11 @@ extern "C" __global__ void fir_conv(
 }
 ```
 
+> 注：上面的 5 参数代码块是最初原型设计示意；当前打包的 `fir_conv.ptx` 使用 7 参数 ABI：
+> `fir_conv(input, taps, oldTaps, output, fade, frames, tapCount)`，按 1024 帧在新旧
+> taps 间交叉淡化（`fade[stream]` 剩余帧数，权重分母 1023），见 §4.4 与 §10。
+> 当前 `CudaFirBackend` 会把本次提交的 stream 紧凑暂存后一次启动，不依赖 `activeIds` 间接层。
+
 - grid：`(activeStreams, ceil(frames / 256))`。
 - 如果 active stream id 不连续，额外上传一个 `int* activeIds`，kernel 用
   `int stream = activeIds[blockIdx.x];`，grid 只覆盖本次实际提交的 stream。

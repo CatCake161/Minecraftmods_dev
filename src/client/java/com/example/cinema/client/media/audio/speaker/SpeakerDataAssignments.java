@@ -105,20 +105,20 @@ public final class SpeakerDataAssignments {
 		return SpeakerDataRegistry.normalizeSettings(speaker.type(), assignment.settings());
 	}
 
-	public static synchronized void apply(SpeakerBlockEntity speaker,
-										  SpeakerDataRegistry.SpeakerSettings settings) {
+	public static synchronized boolean apply(SpeakerBlockEntity speaker,
+											  SpeakerDataRegistry.SpeakerSettings settings) {
 		if (speaker == null || speaker.getLevel() == null || settings == null) {
-			return;
+			return false;
 		}
 		if (SpeakerDataRegistry.find(speaker.type(), settings.profileId()) == null) {
-			return;
+			return false;
 		}
 		assignmentsByKey.put(key(speaker), new Assignment(speaker.type(),
 			SpeakerDataRegistry.normalizeSettings(speaker.type(), settings)));
-		save();
+		return save();
 	}
 
-	public static synchronized void save() {
+	public static synchronized boolean save() {
 		JsonObject root = new JsonObject();
 		JsonObject assignments = new JsonObject();
 		for (Map.Entry<String, Assignment> entry : assignmentsByKey.entrySet()) {
@@ -135,9 +135,11 @@ public final class SpeakerDataAssignments {
 		try {
 			Files.createDirectories(SpeakerDataRegistry.rootDir());
 			Files.writeString(file(), GSON.toJson(root), StandardCharsets.UTF_8);
+			return true;
 		} catch (IOException e) {
 			CinemaLog.warn(CinemaLog.SPEAKER, "could not save speaker assignments: {}",
 				e.getMessage());
+			return false;
 		}
 	}
 

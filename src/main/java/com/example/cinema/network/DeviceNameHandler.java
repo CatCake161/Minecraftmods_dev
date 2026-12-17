@@ -62,6 +62,11 @@ public final class DeviceNameHandler {
 					error(player, "Projector has no linked screen");
 					return;
 				}
+				BlockPos screenOwner = ScreenBlockEntity.findOwner(level, screenPos);
+				if (!anchor.equals(screenOwner)) {
+					error(player, "Screen is not linked to this projector");
+					return;
+				}
 				ScreenBlockEntity.applyToConnected(level, screenPos, payload.name());
 			}
 		}

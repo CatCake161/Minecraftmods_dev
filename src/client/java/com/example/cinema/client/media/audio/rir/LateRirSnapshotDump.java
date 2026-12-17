@@ -24,16 +24,29 @@ import java.util.List;
 public final class LateRirSnapshotDump {
 	private static final int MAGIC = 0x43494E31; // CIN1
 	private static final int MAGIC_V2 = 0x43494E32; // CIN2, adds matrix trim
+	private static final int MAX_SAMPLE_RATE = 1_000_000;
+	private static final int MAX_CHANNELS = 256;
+	private static final int MAX_OUTPUTS = 256;
+	private static final int MAX_SOURCES = 16_384;
+	private static final int MAX_POSITIONS = 65_536;
+	private static final int MAX_POSITION_COORDS = 64;
+	private static final int MAX_INDEX_VALUES = 65_536;
+	private static final int MAX_FRAMES = 4_000_000;
+	private static final long MAX_TOTAL_FLOATS = 32_000_000L;
 
 	private LateRirSnapshotDump() {
 	}
 
 	public static void write(IrAcousticSnapshot snapshot, Path directory)
 		throws IOException {
-		Files.createDirectories(directory);
+		if (snapshot == null) {
+			throw new IOException("snapshot must not be null");
+		}
+		validateSnapshot(snapshot);
+		Path target = outputPath(directory, "snapshot.bin");
+		Files.createDirectories(target.getParent());
 		try (DataOutputStream out = new DataOutputStream(
-			new BufferedOutputStream(Files.newOutputStream(
-				directory.resolve("snapshot.bin"))))) {
+			new BufferedOutputStream(Files.newOutputStream(target)))) {
 			out.writeInt(MAGIC_V2);
 			writeInts(out, snapshot.sourceChannels());
 			writePositions(out, snapshot.positions());
@@ -63,35 +76,50 @@ public final class LateRirSnapshotDump {
 	}
 
 	public static IrAcousticSnapshot read(Path file) throws IOException {
+		if (file == null) {
+			throw new IOException("snapshot dump path must not be null");
+		}
 		try (DataInputStream in = new DataInputStream(
 			new BufferedInputStream(Files.newInputStream(file)))) {
 			int magic = in.readInt();
 			if (magic != MAGIC && magic != MAGIC_V2) {
 				throw new IOException("not a Cinema RIR snapshot");
 			}
-			int[] sourceChannels = readInts(in);
-			float[][] positions = readPositions(in);
-			float[] gains = readFloats(in);
-			float[] occlusion = readFloats(in);
-			float[] lateSend = readFloats(in);
-			float[] delays = readFloats(in);
+			int[] sourceChannels = readInts(in, MAX_SOURCES,
+				"sourceChannels");
+			float[][] positions = readPositions(in, "positions");
+			float[] gains = readFiniteFloats(in, MAX_SOURCES, "gains");
+			float[] occlusion = readFiniteFloats(in, MAX_SOURCES,
+				"occlusionGains");
+			float[] lateSend = readFiniteFloats(in, MAX_SOURCES,
+				"lateSendGains");
+			float[] delays = readFiniteFloats(in, MAX_SOURCES, "delays");
 			int wetCount = in.readInt();
-			float[][] wetPositions = readPositions(in);
-			int[] wetLfe = readInts(in);
-			double wetGainDb = in.readDouble();
-			double lateMatrixGainDb = magic == MAGIC ? 0.0 : in.readDouble();
+			if (wetCount < 0 || wetCount > MAX_POSITIONS) {
+				throw new IOException("invalid wetPointCount: " + wetCount);
+			}
+			float[][] wetPositions = readPositions(in, "wetPositions");
+			if (wetCount > wetPositions.length) {
+				throw new IOException("wetPointCount exceeds wetPositions");
+			}
+			int[] wetLfe = readInts(in, MAX_INDEX_VALUES,
+				"wetLfeIndices");
+			double wetGainDb = readFiniteDouble(in, "wetGainDb");
+			double lateMatrixGainDb = magic == MAGIC ? 0.0
+				: readFiniteDouble(in, "lateMatrixGainDb");
 			boolean wetEnabled = in.readBoolean();
 			boolean limiterEnabled = in.readBoolean();
-			float limiterCeiling = in.readFloat();
-			double limiterRelease = in.readDouble();
-			float masterGain = in.readFloat();
+			float limiterCeiling = readFiniteFloat(in, "limiterCeilingDb");
+			double limiterRelease = readFiniteDouble(in,
+				"limiterReleaseSeconds");
+			float masterGain = readFiniteFloat(in, "masterGain");
 			boolean masterMuted = in.readBoolean();
 			SpatialRir direct = readSpatial(in);
 			LegacyTapBaker.BakedMatrix matrix = readMatrix(in);
 			SpatialRir low = readSpatial(in);
 			int lowShift = in.readInt();
-			float lowGain = in.readFloat();
-			double crossover = in.readDouble();
+			float lowGain = readFiniteFloat(in, "lowGain");
+			double crossover = readFiniteDouble(in, "r3CrossoverHz");
 			boolean lowEnabled = in.readBoolean();
 			return new IrAcousticSnapshot(sourceChannels, positions, gains,
 				new MinimumPhaseFir[0], occlusion, lateSend, delays,
@@ -101,6 +129,149 @@ public final class LateRirSnapshotDump {
 				masterGain, masterMuted, direct, matrix, low, lowShift,
 				lowGain, crossover, lowEnabled);
 		}
+	}
+
+	private static void validateSnapshot(IrAcousticSnapshot snapshot)
+		throws IOException {
+		if (snapshot.sourceChannels().length > MAX_SOURCES) {
+			throw new IOException("too many source channels");
+		}
+		validatePositions(snapshot.positions(), "positions");
+		validateFiniteArray(snapshot.gains(), MAX_SOURCES, "gains");
+		validateFiniteArray(snapshot.occlusionGains(), MAX_SOURCES,
+			"occlusionGains");
+		validateFiniteArray(snapshot.lateSendGains(), MAX_SOURCES,
+			"lateSendGains");
+		validateFiniteArray(snapshot.delays(), MAX_SOURCES, "delays");
+		if (snapshot.wetPointCount() < 0
+			|| snapshot.wetPointCount() > snapshot.wetPositions().length) {
+			throw new IOException("invalid wetPointCount");
+		}
+		validatePositions(snapshot.wetPositions(), "wetPositions");
+		if (snapshot.wetLfeIndices().length > MAX_INDEX_VALUES) {
+			throw new IOException("too many wet LFE indices");
+		}
+		requireFinite(snapshot.wetGainDb(), "wetGainDb");
+		requireFinite(snapshot.lateMatrixGainDb(), "lateMatrixGainDb");
+		requireFinite(snapshot.limiterCeilingDb(), "limiterCeilingDb");
+		requireFinite(snapshot.limiterReleaseSeconds(),
+			"limiterReleaseSeconds");
+		requireFinite(snapshot.masterGain(), "masterGain");
+		requireFinite(snapshot.lowGain(), "lowGain");
+		requireFinite(snapshot.r3CrossoverHz(), "r3CrossoverHz");
+		validateSpatial(snapshot.directRir(), "directRir");
+		validateMatrix(snapshot.lateMatrix());
+		validateSpatial(snapshot.lowRir(), "lowRir");
+	}
+
+	private static void validateSpatial(SpatialRir rir, String label)
+		throws IOException {
+		if (rir == null) {
+			return;
+		}
+		if (rir.sampleRate() <= 0 || rir.sampleRate() > MAX_SAMPLE_RATE) {
+			throw new IOException("invalid " + label + " sample rate: "
+				+ rir.sampleRate());
+		}
+		if (rir.channels() <= 0 || rir.channels() > MAX_CHANNELS) {
+			throw new IOException("invalid " + label + " channel count: "
+				+ rir.channels());
+		}
+		if (rir.frames() < 0 || rir.frames() > MAX_FRAMES) {
+			throw new IOException("invalid " + label + " frame count: "
+				+ rir.frames());
+		}
+		if ((long) rir.channels() * rir.frames() > MAX_TOTAL_FLOATS) {
+			throw new IOException(label + " is too large");
+		}
+		for (float[] channel : rir.samples()) {
+			for (float value : channel) {
+				if (!Float.isFinite(value)) {
+					throw new IOException("non-finite " + label
+						+ " sample");
+				}
+			}
+		}
+	}
+
+	private static void validateMatrix(LegacyTapBaker.BakedMatrix matrix)
+		throws IOException {
+		if (matrix == null) {
+			return;
+		}
+		if (matrix.sampleRate() <= 0
+			|| matrix.sampleRate() > MAX_SAMPLE_RATE) {
+			throw new IOException("invalid matrix sample rate: "
+				+ matrix.sampleRate());
+		}
+		if (matrix.outputChannels() <= 0
+			|| matrix.outputChannels() > MAX_OUTPUTS) {
+			throw new IOException("invalid matrix output count: "
+				+ matrix.outputChannels());
+		}
+		if (matrix.frames() <= 0 || matrix.frames() > MAX_FRAMES) {
+			throw new IOException("invalid matrix frame count: "
+				+ matrix.frames());
+		}
+		if ((long) matrix.inputChannels() * matrix.outputChannels()
+			* matrix.frames() > MAX_TOTAL_FLOATS) {
+			throw new IOException("late matrix is too large");
+		}
+		for (int input = 0; input < matrix.inputChannels(); input++) {
+			for (int output = 0; output < matrix.outputChannels();
+				 output++) {
+				for (int frame = 0; frame < matrix.frames(); frame++) {
+					if (!Float.isFinite(matrix.sample(input, output,
+						frame))) {
+						throw new IOException(
+							"non-finite late matrix sample");
+					}
+				}
+			}
+		}
+	}
+
+	private static void validatePositions(float[][] positions, String label)
+		throws IOException {
+		if (positions.length > MAX_POSITIONS) {
+			throw new IOException("too many " + label);
+		}
+		for (float[] position : positions) {
+			if (position == null
+				|| position.length > MAX_POSITION_COORDS) {
+				throw new IOException("invalid " + label + " row");
+			}
+			for (float value : position) {
+				if (!Float.isFinite(value)) {
+					throw new IOException("non-finite " + label + " value");
+				}
+			}
+		}
+	}
+
+	private static void validateFiniteArray(float[] values, int max,
+											String label) throws IOException {
+		if (values.length > max) {
+			throw new IOException("too many " + label);
+		}
+		for (float value : values) {
+			if (!Float.isFinite(value)) {
+				throw new IOException("non-finite " + label + " value");
+			}
+		}
+	}
+
+	private static Path outputPath(Path directory, String name)
+		throws IOException {
+		if (directory == null) {
+			throw new IOException("snapshot dump directory must not be null");
+		}
+		Path root = directory.toAbsolutePath().normalize();
+		Path target = root.resolve(name).normalize();
+		if (!target.startsWith(root) || target.equals(root)) {
+			throw new IOException("snapshot dump path escapes its directory");
+		}
+		return target;
 	}
 
 	private static void writeSpatial(DataOutputStream out, SpatialRir rir)
@@ -127,10 +298,12 @@ public final class LateRirSnapshotDump {
 		int rate = in.readInt();
 		int channels = in.readInt();
 		int frames = in.readInt();
+		validateShape(rate, channels, frames, false, "spatial RIR");
 		float[][] samples = new float[channels][frames];
 		for (int channel = 0; channel < channels; channel++) {
 			for (int frame = 0; frame < frames; frame++) {
-				samples[channel][frame] = in.readFloat();
+				samples[channel][frame] = readFiniteFloat(in,
+					"spatial sample");
 			}
 		}
 		return new SpatialRir(rate, channels, samples, 0.0, 0.0, 0L, 0L,
@@ -164,16 +337,76 @@ public final class LateRirSnapshotDump {
 		int rate = in.readInt();
 		int frames = in.readInt();
 		int outputs = in.readInt();
+		validateShape(rate, outputs, frames, true, "late matrix");
 		float[][][] samples = new float[LegacyTapBaker.INPUT_CHANNELS]
 			[outputs][frames];
-		for (int input = 0; input < LegacyTapBaker.INPUT_CHANNELS; input++) {
+		for (int input = 0; input < LegacyTapBaker.INPUT_CHANNELS;
+			 input++) {
 			for (int output = 0; output < outputs; output++) {
 				for (int frame = 0; frame < frames; frame++) {
-					samples[input][output][frame] = in.readFloat();
+					samples[input][output][frame] = readFiniteFloat(in,
+						"matrix sample");
 				}
 			}
 		}
 		return LegacyTapBaker.BakedMatrix.of(rate, samples);
+	}
+
+	private static void validateShape(int rate, int channels, int frames,
+									  boolean matrix, String label)
+		throws IOException {
+		if (rate <= 0 || rate > MAX_SAMPLE_RATE) {
+			throw new IOException("invalid " + label + " sample rate: "
+				+ rate);
+		}
+		int maxChannels = matrix ? MAX_OUTPUTS : MAX_CHANNELS;
+		if (channels <= 0 || channels > maxChannels) {
+			throw new IOException("invalid " + label + " channel count: "
+				+ channels);
+		}
+		if (matrix ? (frames <= 0 || frames > MAX_FRAMES)
+			: (frames < 0 || frames > MAX_FRAMES)) {
+			throw new IOException("invalid " + label + " frame count: "
+				+ frames);
+		}
+		long inputs = matrix ? LegacyTapBaker.INPUT_CHANNELS : 1L;
+		if ((long) channels * frames * inputs > MAX_TOTAL_FLOATS) {
+			throw new IOException(label + " is too large");
+		}
+	}
+
+	private static int readCount(DataInputStream in, int max, String label)
+		throws IOException {
+		int count = in.readInt();
+		if (count < 0 || count > max) {
+			throw new IOException("invalid " + label + " count: " + count);
+		}
+		return count;
+	}
+
+	private static float readFiniteFloat(DataInputStream in, String label)
+		throws IOException {
+		float value = in.readFloat();
+		if (!Float.isFinite(value)) {
+			throw new IOException("non-finite " + label);
+		}
+		return value;
+	}
+
+	private static double readFiniteDouble(DataInputStream in, String label)
+		throws IOException {
+		double value = in.readDouble();
+		if (!Double.isFinite(value)) {
+			throw new IOException("non-finite " + label);
+		}
+		return value;
+	}
+
+	private static void requireFinite(double value, String label)
+		throws IOException {
+		if (!Double.isFinite(value)) {
+			throw new IOException("non-finite " + label);
+		}
 	}
 
 	private static void writeInts(DataOutputStream out, int[] values)
@@ -186,8 +419,9 @@ public final class LateRirSnapshotDump {
 		}
 	}
 
-	private static int[] readInts(DataInputStream in) throws IOException {
-		int length = in.readInt();
+	private static int[] readInts(DataInputStream in, int max, String label)
+		throws IOException {
+		int length = readCount(in, max, label);
 		int[] values = new int[length];
 		for (int i = 0; i < length; i++) {
 			values[i] = in.readInt();
@@ -205,11 +439,12 @@ public final class LateRirSnapshotDump {
 		}
 	}
 
-	private static float[] readFloats(DataInputStream in) throws IOException {
-		int length = in.readInt();
+	private static float[] readFiniteFloats(DataInputStream in, int max,
+											String label) throws IOException {
+		int length = readCount(in, max, label);
 		float[] values = new float[length];
 		for (int i = 0; i < length; i++) {
-			values[i] = in.readFloat();
+			values[i] = readFiniteFloat(in, label);
 		}
 		return values;
 	}
@@ -230,16 +465,17 @@ public final class LateRirSnapshotDump {
 		}
 	}
 
-	private static float[][] readPositions(DataInputStream in)
+	private static float[][] readPositions(DataInputStream in, String label)
 		throws IOException {
-		int count = in.readInt();
+		int count = readCount(in, MAX_POSITIONS, label);
 		float[][] positions = new float[count][];
 		for (int i = 0; i < count; i++) {
-			int length = in.readInt();
-			positions[i] = new float[length];
+			int length = readCount(in, MAX_POSITION_COORDS, label);
+			float[] position = new float[length];
 			for (int j = 0; j < length; j++) {
-				positions[i][j] = in.readFloat();
+				position[j] = readFiniteFloat(in, label);
 			}
+			positions[i] = position;
 		}
 		return positions;
 	}

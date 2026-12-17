@@ -3,6 +3,7 @@ package com.example.cinema.network;
 import com.example.cinema.block.entity.ProjectorBlockEntity;
 import com.example.cinema.item.RemoteBinding;
 import com.example.cinema.item.RemoteControlAccess;
+import com.example.cinema.util.CinemaValidation;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -47,28 +48,28 @@ public final class ProjectorSettingsHandler {
 	}
 
 	private static boolean valid(ProjectorSettingsPayload payload) {
-		return (payload.throwRatio() == -1.0
-				|| (finite(payload.throwRatio()) && inRange(payload.throwRatio(),
-					ProjectorBlockEntity.MIN_THROW_RATIO, ProjectorBlockEntity.MAX_THROW_RATIO)))
-			&& (payload.focusDistance() == -1.0
-				|| (finite(payload.focusDistance()) && inRange(payload.focusDistance(),
-					ProjectorBlockEntity.MIN_FOCUS_DISTANCE, ProjectorBlockEntity.MAX_FOCUS_DISTANCE)))
-			&& finite(payload.keystoneVerticalDegrees()) && inRange(payload.keystoneVerticalDegrees(),
+		return validValues(payload.throwRatio(), payload.focusDistance(),
+			payload.keystoneVerticalDegrees(), payload.keystoneHorizontalDegrees(),
+			payload.brightness(), payload.ambientWash());
+	}
+
+	static boolean validValues(double throwRatio, double focusDistance,
+							   double keystoneVerticalDegrees, double keystoneHorizontalDegrees,
+							   double brightness, double ambientWash) {
+		return (throwRatio == -1.0
+				|| CinemaValidation.inRange(throwRatio,
+					ProjectorBlockEntity.MIN_THROW_RATIO, ProjectorBlockEntity.MAX_THROW_RATIO))
+			&& (focusDistance == -1.0
+				|| CinemaValidation.inRange(focusDistance,
+					ProjectorBlockEntity.MIN_FOCUS_DISTANCE, ProjectorBlockEntity.MAX_FOCUS_DISTANCE))
+			&& CinemaValidation.inRange(keystoneVerticalDegrees,
 				ProjectorBlockEntity.MIN_KEYSTONE_DEGREES, ProjectorBlockEntity.MAX_KEYSTONE_DEGREES)
-			&& finite(payload.keystoneHorizontalDegrees()) && inRange(payload.keystoneHorizontalDegrees(),
+			&& CinemaValidation.inRange(keystoneHorizontalDegrees,
 				ProjectorBlockEntity.MIN_KEYSTONE_DEGREES, ProjectorBlockEntity.MAX_KEYSTONE_DEGREES)
-			&& finite(payload.brightness()) && inRange(payload.brightness(),
+			&& CinemaValidation.inRange(brightness,
 				ProjectorBlockEntity.MIN_BRIGHTNESS, ProjectorBlockEntity.MAX_BRIGHTNESS)
-			&& finite(payload.ambientWash()) && inRange(payload.ambientWash(),
+			&& CinemaValidation.inRange(ambientWash,
 				ProjectorBlockEntity.MIN_AMBIENT_WASH, ProjectorBlockEntity.MAX_AMBIENT_WASH);
-	}
-
-	private static boolean finite(double value) {
-		return Double.isFinite(value);
-	}
-
-	private static boolean inRange(double value, double min, double max) {
-		return value >= min && value <= max;
 	}
 
 	private static void error(ServerPlayer player, String message) {

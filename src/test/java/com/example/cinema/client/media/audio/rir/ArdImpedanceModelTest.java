@@ -1,14 +1,10 @@
 package com.example.cinema.client.media.audio.rir;
 
-import com.example.cinema.client.media.audio.acoustics.room.AcousticMaterials;
-import com.example.cinema.client.media.audio.acoustics.room.AcousticRoom;
-import com.example.cinema.client.media.audio.acoustics.room.AcousticSurface;
-import com.example.cinema.client.media.audio.acoustics.room.AxisAbsorption;
-import com.example.cinema.client.media.audio.acoustics.room.RoomFill;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneAnalysis;
+import com.example.cinema.client.media.audio.acoustics.truth.SyntheticSceneTruth;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,9 +22,8 @@ class ArdImpedanceModelTest {
 
 	@Test
 	void matchesPythonWallImpedanceReference() {
-		AcousticRoom room = room();
-		ArdImpedanceModel.WallModel model = ArdImpedanceModel.forRoom(room,
-			12.0, 5.25, 6.75);
+		ArdImpedanceModel.WallModel model = ArdImpedanceModel.forBox(
+			orderedWalls(), 12.0, 5.25, 6.75);
 		assertNotNull(model, "impedance model should load");
 		check(model, 8_063.535334609456, 1, 0, 0,
 			1.460789263190, -1.268229533718);
@@ -48,27 +43,9 @@ class ArdImpedanceModelTest {
 			EPS * Math.max(1.0, Math.abs(dOmega)), "dOmega");
 	}
 
-	private static AcousticRoom room() {
-		List<AcousticSurface> surfaces = new ArrayList<>(6);
-		surfaces.add(surface(AcousticSurface.Axis.X, 0.0, 1.0, "-x"));
-		surfaces.add(surface(AcousticSurface.Axis.X, 12.0, -1.0, "+x"));
-		surfaces.add(surface(AcousticSurface.Axis.Y, 0.0, 1.0, "-y"));
-		surfaces.add(surface(AcousticSurface.Axis.Y, 5.25, -1.0, "+y"));
-		surfaces.add(surface(AcousticSurface.Axis.Z, 0.0, 1.0, "-z"));
-		surfaces.add(surface(AcousticSurface.Axis.Z, 6.75, -1.0, "+z"));
-		return new AcousticRoom(true, "", Vec3.ZERO, new Vec3(12.0, 5.25, 6.75),
-			12.0 * 5.25 * 6.75, 2.0 * (12.0 * 5.25 + 12.0 * 6.75
-			+ 5.25 * 6.75), 0.0, 0.0, 0.0, 0.8, 0.4, 0.3,
-			AxisAbsorption.EMPTY, AxisAbsorption.EMPTY,
-			AxisAbsorption.EMPTY, List.copyOf(surfaces), null);
-	}
-
-	private static AcousticSurface surface(AcousticSurface.Axis axis,
-										   double coordinate, double normal,
-										   String label) {
-		return new AcousticSurface(axis, coordinate, normal, 0.0, 12.0,
-			0.0, 6.75, AcousticMaterials.defaultMaterial(), 1,
-			fractions(label));
+	private static List<Map<String, Double>> orderedWalls() {
+		return List.of(fractions("-x"), fractions("+x"), fractions("-y"),
+			fractions("+y"), fractions("-z"), fractions("+z"));
 	}
 
 	private static Map<String, Double> fractions(String label) {
@@ -108,26 +85,35 @@ class ArdImpedanceModelTest {
 	}
 
 	@Test
-	void usesConnectedFillWallFractions() {
-		List<Map<String, Double>> walls = List.of(
-			fractions("-x"), fractions("+x"), fractions("-y"),
-			fractions("+y"), fractions("-z"), fractions("+z"));
-		RoomFill fill = new RoomFill(12.0 * 5.25 * 6.75,
-			2.0 * (12.0 * 5.25 + 12.0 * 6.75 + 5.25 * 6.75), 0.0,
-			0.0, 0.0, 0.0, AxisAbsorption.EMPTY, AxisAbsorption.EMPTY,
-			AxisAbsorption.EMPTY, 1, true, 0, Vec3.ZERO,
-			new Vec3(12.0, 5.25, 6.75), 1L, List.of(), walls);
-		AcousticRoom room = new AcousticRoom(true, "", Vec3.ZERO,
-			new Vec3(12.0, 5.25, 6.75), 12.0 * 5.25 * 6.75,
-			2.0 * (12.0 * 5.25 + 12.0 * 6.75 + 5.25 * 6.75),
-			0.0, 0.0, 0.0, 0.8, 0.4, 0.3,
-			AxisAbsorption.EMPTY, AxisAbsorption.EMPTY,
-			AxisAbsorption.EMPTY, List.of(), fill);
-		ArdImpedanceModel.WallModel model = ArdImpedanceModel.forRoom(room,
+	void usesCanonicalTruthWallFractions() {
+		Map<Integer, Map<String, Double>> walls = new LinkedHashMap<>();
+		walls.put(0, fractions("-x"));
+		walls.put(1, fractions("+x"));
+		walls.put(2, fractions("-y"));
+		walls.put(3, fractions("+y"));
+		walls.put(4, fractions("-z"));
+		walls.put(5, fractions("+z"));
+		AcousticSceneAnalysis analysis = SyntheticSceneTruth.shellBox(12, 5, 7,
+			Vec3.ZERO, new Vec3(6.0, 2.0, 3.0), walls, 1L, 0L).analysis();
+		ArdImpedanceModel.WallModel model = ArdImpedanceModel.forRoom(analysis,
 			12.0, 5.25, 6.75);
+		ArdImpedanceModel.WallModel reference = ArdImpedanceModel.forBox(
+			analysis.impedanceWallFractions(), 12.0, 5.25, 6.75);
 		assertNotNull(model);
-		check(model, 8_063.535334609456, 1, 0, 0,
-			1.460789263190, -1.268229533718);
+		assertNotNull(reference);
+		double[][] probes = {
+			{8_063.535334609456, 1, 0, 0},
+			{436_889.617660810240, 2, 3, 1},
+			{3_108_302.914184365422, 10, 5, 7}
+		};
+		for (double[] probe : probes) {
+			ArdImpedanceModel.Damping expected = reference.damping(
+				probe[0], (int) probe[1], (int) probe[2], (int) probe[3]);
+			ArdImpedanceModel.Damping actual = model.damping(
+				probe[0], (int) probe[1], (int) probe[2], (int) probe[3]);
+			assertEquals(expected.sigma(), actual.sigma(), EPS, "sigma");
+			assertEquals(expected.dOmega(), actual.dOmega(), EPS, "dOmega");
+		}
 	}
 
 }

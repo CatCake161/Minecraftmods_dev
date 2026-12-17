@@ -34,7 +34,7 @@ public final class LateRirPath implements AutoCloseable {
 	private final Thread worker;
 	private final AtomicLong processedBlocks = new AtomicLong();
 	private volatile boolean running = true;
-	private volatile Request request;
+	private volatile PreparedRequest request;
 	private volatile MatrixPartitionedConvolver.PreparedMatrix pending;
 	private volatile LegacyTapBaker.BakedMatrix lastMatrix;
 	private volatile LateTailProfile lastTailProfile;
@@ -124,6 +124,22 @@ public final class LateRirPath implements AutoCloseable {
 		return lastError;
 	}
 
+	/**
+	 * Immutable, off-thread prepared request. Building it copies the tap list
+	 * so the audio thread only publishes a reference and notifies the worker.
+	 */
+	public record PreparedRequest(List<LateReflectionBus.Tap> taps,
+								  LateTailProfile tailProfile) {
+		public PreparedRequest {
+			taps = taps == null ? List.of() : List.copyOf(taps);
+		}
+	}
+
+	public static PreparedRequest prepareRequest(
+		List<LateReflectionBus.Tap> taps, LateTailProfile tailProfile) {
+		return new PreparedRequest(taps, tailProfile);
+	}
+
 	/** Rebuilds the late RIR from the latest physical-output tap list. */
 	public void request(List<LateReflectionBus.Tap> taps) {
 		request(taps, (LateTailProfile) null);
@@ -139,12 +155,19 @@ public final class LateRirPath implements AutoCloseable {
 		if (!running || taps == null) {
 			return;
 		}
-		request = new Request(List.copyOf(taps), tailProfile);
-		if (++requestCount == 1L) {
-			CinemaLog.info(CinemaLog.AUDIO,
-				"late RIR: first request with {} taps, tail={}", taps.size(),
-				tailProfile == null ? "legacy" : tailProfile.toString());
+		requestPrepared(prepareRequest(taps, tailProfile));
+	}
+
+	/**
+	 * Audio-thread publish path: no list copy, sorting or logging; the worker
+	 * performs the allocation-heavy bake asynchronously.
+	 */
+	public void requestPrepared(PreparedRequest prepared) {
+		if (!running || prepared == null) {
+			return;
 		}
+		request = prepared;
+		requestCount++;
 		synchronized (lock) {
 			lock.notifyAll();
 		}
@@ -173,6 +196,11 @@ public final class LateRirPath implements AutoCloseable {
 		return true;
 	}
 
+	/** Clears convolution history while keeping the loaded matrix/taps. */
+	public void resetState() {
+		convolver.reset();
+	}
+
 	public void reset() {
 		pending = null;
 		lastMatrix = null;
@@ -195,8 +223,9 @@ public final class LateRirPath implements AutoCloseable {
 	}
 
 	private void run() {
+		boolean firstRequestLogged = false;
 		while (running) {
-			Request next;
+			PreparedRequest next;
 			synchronized (lock) {
 				while (running && request == null) {
 					try {
@@ -212,19 +241,27 @@ public final class LateRirPath implements AutoCloseable {
 				next = request;
 				request = null;
 			}
+			if (!firstRequestLogged) {
+				firstRequestLogged = true;
+				CinemaLog.info(CinemaLog.AUDIO,
+					"late RIR: first request with {} taps, tail={}",
+					next.taps().size(),
+					next.tailProfile() == null ? "legacy"
+						: next.tailProfile().toString());
+			}
 			try {
 				baking = true;
 				long start = System.nanoTime();
-				if (next.taps.isEmpty()) {
+				if (next.taps().isEmpty()) {
 					lastTaps = List.of();
 					lastMatrix = null;
-					lastTailProfile = next.tailProfile;
+					lastTailProfile = next.tailProfile();
 					lastError = "";
 					continue;
 				}
 				List<LateReflectionBus.Tap> diffuse = new ArrayList<>();
-				if (next.tailProfile != null) {
-					for (LateReflectionBus.Tap tap : next.taps) {
+				if (next.tailProfile() != null) {
+					for (LateReflectionBus.Tap tap : next.taps()) {
 						if (tap != null && tap.key().startsWith("rt:")) {
 							diffuse.add(tap);
 						}
@@ -238,8 +275,8 @@ public final class LateRirPath implements AutoCloseable {
 					diffuseKeys.add(tap.key());
 				}
 				List<LateReflectionBus.Tap> discrete = new ArrayList<>(
-					next.taps.size());
-				for (LateReflectionBus.Tap tap : next.taps) {
+					next.taps().size());
+				for (LateReflectionBus.Tap tap : next.taps()) {
 					if (tap != null && !diffuseKeys.contains(tap.key())) {
 						discrete.add(tap);
 					}
@@ -261,15 +298,15 @@ public final class LateRirPath implements AutoCloseable {
 				}
 				pending = convolver.prepare(combined);
 				lastMatrix = combined;
-				lastTailProfile = next.tailProfile;
-				lastTaps = next.taps;
+				lastTailProfile = next.tailProfile();
+				lastTaps = next.taps();
 				bakeCount++;
 				lastError = "";
 				if (bakeCount == 1L) {
 					CinemaLog.info(CinemaLog.AUDIO,
 						"late RIR: first bake ready in {} ms ({} taps)",
 						(System.nanoTime() - start) / 1_000_000L,
-						next.taps.size());
+						next.taps().size());
 				}
 			} catch (Throwable t) {
 				lastError = t.toString();
@@ -292,7 +329,4 @@ public final class LateRirPath implements AutoCloseable {
 		}
 	}
 
-	private record Request(List<LateReflectionBus.Tap> taps,
-						   LateTailProfile tailProfile) {
-	}
 }

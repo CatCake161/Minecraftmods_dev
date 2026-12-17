@@ -16,8 +16,8 @@
 //
 // The host must launch at most 1024 blocks of 256 threads (262144 modes).
 //
-// Build:
-//   nvcc -ptx -arch=sm_120 -o ard_chunk.ptx ard_chunk.cu
+// Build (portable sm_75 PTX target; verified with NVRTC 12.8):
+//   nvcc -ptx -arch=compute_75 -o ard_chunk.ptx ard_chunk.cu
 
 extern "C" __global__ void ardStepChunk(
 	float* __restrict__ pState,

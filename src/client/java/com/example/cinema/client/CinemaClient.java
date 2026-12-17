@@ -26,6 +26,7 @@ import com.example.cinema.client.item.RemoteControllerClient;
 import com.example.cinema.client.media.audio.acoustics.scene.AcousticScene;
 import com.example.cinema.client.media.audio.debug.EfxReverbSpike;
 import com.example.cinema.client.media.audio.debug.InGameAudioSpike;
+import com.example.cinema.client.media.audio.playback.MinecraftOpenAl;
 import com.example.cinema.client.media.audio.speaker.SpeakerDataAssignments;
 import com.example.cinema.client.media.audio.speaker.SpeakerDataRegistry;
 import com.example.cinema.client.media.AvReceiverPlaybackManager;
@@ -184,6 +185,7 @@ public class CinemaClient implements ClientModInitializer {
 
 		ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
 			CinemaPlayer.stopActive(client);
+			CinemaPlayer.trimFrameBufferCache();
 			AvReceiverPlaybackManager.shutdown();
 			ProjectorOptics.clearCache();
 			SpeakerLocator.clear();
@@ -191,6 +193,7 @@ public class CinemaClient implements ClientModInitializer {
 		});
 		ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
 			CinemaPlayer.stopActive(client);
+			CinemaPlayer.trimFrameBufferCache();
 			AvReceiverPlaybackManager.shutdown();
 			ProjectorOptics.clearCache();
 			SpeakerLocator.clear();
@@ -209,6 +212,7 @@ public class CinemaClient implements ClientModInitializer {
 			CinemaPlayer.presentActiveFrame();
 		});
 		WorldRenderEvents.AFTER_TRANSLUCENT.register(SourceDebugRenderer::render);
+		ClientTickEvents.END_CLIENT_TICK.register(client -> MinecraftOpenAl.refresh());
 		ClientTickEvents.END_CLIENT_TICK.register(AvReceiverPlaybackManager::tick);
 		ClientTickEvents.END_CLIENT_TICK.register(SpeakerLocator::tick);
 		ClientTickEvents.END_CLIENT_TICK.register(AcousticScene::tick);

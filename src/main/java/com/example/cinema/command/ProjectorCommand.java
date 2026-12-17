@@ -1,8 +1,10 @@
 package com.example.cinema.command;
 
 import com.example.cinema.block.entity.ProjectorBlockEntity;
+import com.example.cinema.util.CinemaValidation;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.DoubleArgumentType;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -24,13 +26,18 @@ import net.minecraft.world.phys.Vec3;
 public final class ProjectorCommand {
 	private static final SimpleCommandExceptionType NO_PROJECTOR =
 		new SimpleCommandExceptionType(Component.literal("No cinema projector within 48 blocks"));
+	private static final SimpleCommandExceptionType INVALID_VALUE =
+		new SimpleCommandExceptionType(Component.literal(
+			"Projector value must be finite and within its supported range"));
 	private static final double SEARCH_RADIUS = 48.0;
+	static final int PERMISSION_LEVEL = 2;
 
 	private ProjectorCommand() {
 	}
 
 	public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
 		dispatcher.register(Commands.literal("cinema_projector")
+			.requires(source -> source.hasPermission(PERMISSION_LEVEL))
 			.then(Commands.literal("info")
 				.executes(context -> {
 					ProjectorBlockEntity projector = nearest(context.getSource());
@@ -63,7 +70,8 @@ public final class ProjectorCommand {
 				.then(Commands.argument("ratio", DoubleArgumentType.doubleArg(
 						ProjectorBlockEntity.MIN_THROW_RATIO, ProjectorBlockEntity.MAX_THROW_RATIO))
 					.executes(context -> {
-						double ratio = DoubleArgumentType.getDouble(context, "ratio");
+						double ratio = checked(DoubleArgumentType.getDouble(context, "ratio"),
+							ProjectorBlockEntity.MIN_THROW_RATIO, ProjectorBlockEntity.MAX_THROW_RATIO);
 						ProjectorBlockEntity projector = nearest(context.getSource());
 						projector.setThrowRatio(ratio);
 						context.getSource().sendSuccess(() -> Component.literal(
@@ -82,7 +90,8 @@ public final class ProjectorCommand {
 				.then(Commands.argument("meters", DoubleArgumentType.doubleArg(
 						ProjectorBlockEntity.MIN_FOCUS_DISTANCE, ProjectorBlockEntity.MAX_FOCUS_DISTANCE))
 					.executes(context -> {
-						double meters = DoubleArgumentType.getDouble(context, "meters");
+						double meters = checked(DoubleArgumentType.getDouble(context, "meters"),
+							ProjectorBlockEntity.MIN_FOCUS_DISTANCE, ProjectorBlockEntity.MAX_FOCUS_DISTANCE);
 						ProjectorBlockEntity projector = nearest(context.getSource());
 						projector.setFocusDistance(meters);
 						context.getSource().sendSuccess(() -> Component.literal(
@@ -95,8 +104,14 @@ public final class ProjectorCommand {
 					.then(Commands.argument("horizontalDegrees", DoubleArgumentType.doubleArg(
 							ProjectorBlockEntity.MIN_KEYSTONE_DEGREES, ProjectorBlockEntity.MAX_KEYSTONE_DEGREES))
 						.executes(context -> {
-							double vertical = DoubleArgumentType.getDouble(context, "verticalDegrees");
-							double horizontal = DoubleArgumentType.getDouble(context, "horizontalDegrees");
+							double vertical = checked(
+								DoubleArgumentType.getDouble(context, "verticalDegrees"),
+								ProjectorBlockEntity.MIN_KEYSTONE_DEGREES,
+								ProjectorBlockEntity.MAX_KEYSTONE_DEGREES);
+							double horizontal = checked(
+								DoubleArgumentType.getDouble(context, "horizontalDegrees"),
+								ProjectorBlockEntity.MIN_KEYSTONE_DEGREES,
+								ProjectorBlockEntity.MAX_KEYSTONE_DEGREES);
 							ProjectorBlockEntity projector = nearest(context.getSource());
 							projector.setKeystone(vertical, horizontal);
 							context.getSource().sendSuccess(() -> Component.literal(String.format(
@@ -107,7 +122,8 @@ public final class ProjectorCommand {
 				.then(Commands.argument("value", DoubleArgumentType.doubleArg(
 						ProjectorBlockEntity.MIN_BRIGHTNESS, ProjectorBlockEntity.MAX_BRIGHTNESS))
 					.executes(context -> {
-						double value = DoubleArgumentType.getDouble(context, "value");
+						double value = checked(DoubleArgumentType.getDouble(context, "value"),
+							ProjectorBlockEntity.MIN_BRIGHTNESS, ProjectorBlockEntity.MAX_BRIGHTNESS);
 						ProjectorBlockEntity projector = nearest(context.getSource());
 						projector.setBrightness(value);
 						context.getSource().sendSuccess(() -> Component.literal(
@@ -118,7 +134,8 @@ public final class ProjectorCommand {
 				.then(Commands.argument("value", DoubleArgumentType.doubleArg(
 						ProjectorBlockEntity.MIN_AMBIENT_WASH, ProjectorBlockEntity.MAX_AMBIENT_WASH))
 					.executes(context -> {
-						double value = DoubleArgumentType.getDouble(context, "value");
+						double value = checked(DoubleArgumentType.getDouble(context, "value"),
+							ProjectorBlockEntity.MIN_AMBIENT_WASH, ProjectorBlockEntity.MAX_AMBIENT_WASH);
 						ProjectorBlockEntity projector = nearest(context.getSource());
 						projector.setAmbientWash(value);
 						context.getSource().sendSuccess(() -> Component.literal(
@@ -135,7 +152,15 @@ public final class ProjectorCommand {
 				})));
 	}
 
-	private static ProjectorBlockEntity nearest(CommandSourceStack source) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+	private static double checked(double value, double min, double max)
+		throws CommandSyntaxException {
+		if (!CinemaValidation.inRange(value, min, max)) {
+			throw INVALID_VALUE.create();
+		}
+		return value;
+	}
+
+	private static ProjectorBlockEntity nearest(CommandSourceStack source) throws CommandSyntaxException {
 		ServerLevel level = source.getLevel();
 		Vec3 origin = source.getPosition();
 		BlockPos originPos = BlockPos.containing(origin);

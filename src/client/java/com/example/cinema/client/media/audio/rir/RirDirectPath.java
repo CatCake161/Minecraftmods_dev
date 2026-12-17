@@ -102,19 +102,21 @@ public final class RirDirectPath {
 
 	/**
 	 * Rebuilds the RIR kernels when the filter list changes. Runs on the caller
-	 * thread; call from the audio thread only when the layout version changed.
+	 * thread; preparation and kernel publication are safe to do off the audio
+	 * thread because {@link PartitionedConvolver#swap} is a volatile O(1)
+	 * publish.
 	 */
-	public void update(List<MinimumPhaseFir> next) {
+	public synchronized boolean publish(List<MinimumPhaseFir> next) {
 		List<MinimumPhaseFir> safe = next == null ? List.of() : next;
 		if (safe.equals(filters)) {
-			return;
+			return false;
 		}
 		if (safe.isEmpty()) {
 			filters = List.of();
 			convolver = null;
 			lastRir = null;
 			prepared = null;
-			return;
+			return true;
 		}
 		int frames = 1;
 		for (MinimumPhaseFir filter : safe) {
@@ -126,6 +128,7 @@ public final class RirDirectPath {
 			throw new IllegalArgumentException("filter has " + frames
 				+ " taps, maximum " + maxRirFrames);
 		}
+		int partitions = (frames + blockFrames - 1) / blockFrames;
 		float[][] samples = new float[safe.size()][frames];
 		for (int channel = 0; channel < safe.size(); channel++) {
 			MinimumPhaseFir filter = safe.get(channel);
@@ -136,20 +139,30 @@ public final class RirDirectPath {
 			System.arraycopy(taps, 0, samples[channel], 0,
 				Math.min(taps.length, frames));
 		}
-		if (convolver == null || convolver.channels() != safe.size()
-			|| convolver.maxPartitions() < (frames + blockFrames - 1)
-			/ blockFrames) {
-			convolver = new PartitionedConvolver(safe.size(), sampleRate,
-				blockFrames, (frames + blockFrames - 1) / blockFrames);
-		}
 		SpatialRir rir = new SpatialRir(sampleRate, safe.size(), samples, 0.0,
 			0.0, 0L, 0L, LegacyBakeSolver.SOLVER_ID);
-		convolver.swap(rir);
+		PartitionedConvolver live = convolver;
+		if (live == null || live.channels() != safe.size()
+			|| live.maxPartitions() < partitions) {
+			PartitionedConvolver replacement = new PartitionedConvolver(
+				safe.size(), sampleRate, blockFrames, partitions);
+			replacement.swap(PartitionedConvolver.prepareKernel(rir,
+				sampleRate, blockFrames, partitions));
+			convolver = replacement;
+		} else {
+			live.swap(PartitionedConvolver.prepareKernel(rir, sampleRate,
+				blockFrames, live.maxPartitions()));
+		}
 		lastRir = rir;
 		filters = List.copyOf(safe);
-		prepared = new PreparedInfo(safe.size(), frames,
-			(frames + blockFrames - 1) / blockFrames,
+		prepared = new PreparedInfo(safe.size(), frames, partitions,
 			LegacyBakeSolver.SOLVER_ID, 0L, 0L);
+		return true;
+	}
+
+	/** Backwards-compatible preparation entry point. */
+	public void update(List<MinimumPhaseFir> next) {
+		publish(next);
 	}
 
 	/** Whole-block process; no additional delay. */
@@ -158,14 +171,15 @@ public final class RirDirectPath {
 			throw new IllegalArgumentException("block has " + frames
 				+ " frames, maximum " + blockFrames);
 		}
-		if (convolver == null) {
+		PartitionedConvolver active = convolver;
+		if (active == null) {
 			for (int channel = 0; channel < output.length; channel++) {
 				java.util.Arrays.fill(output[channel], 0, frames, 0.0f);
 			}
 			return;
 		}
 		long start = System.nanoTime();
-		convolver.processBlock(input, frames, output);
+		active.processBlock(input, frames, output);
 		long elapsed = System.nanoTime() - start;
 		double previous = averageBlockNanos;
 		averageBlockNanos = previous <= 0.0 ? elapsed

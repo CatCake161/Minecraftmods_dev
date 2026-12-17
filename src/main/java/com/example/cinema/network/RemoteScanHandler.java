@@ -33,6 +33,10 @@ public final class RemoteScanHandler {
 							  ServerPlayNetworking.Context context) {
 		ServerPlayer player = context.player();
 		ServerLevel level = player.serverLevel();
+		if (!RemoteRequestLimiter.INSTANCE.allow(player.getUUID())) {
+			ServerPlayNetworking.send(player, new RemoteScanListPayload(List.of()));
+			return;
+		}
 		if (!RemoteControlAccess.isHoldingRemote(player)) {
 			ServerPlayNetworking.send(player, new RemoteScanListPayload(List.of()));
 			return;

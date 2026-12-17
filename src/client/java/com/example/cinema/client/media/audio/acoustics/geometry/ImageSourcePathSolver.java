@@ -14,15 +14,15 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Pure higher-order image-source geometry for the A3 rework spike.
+ * Pure higher-order image-source geometry for the geometric late field.
  *
  * <p>The existing {@link ImageSourceSolver} handles one bounce. This class
  * recursively mirrors the current image source through a sequence of
  * {@link MirrorPlane}s, then backtracks the reflection points and validates
  * every point through {@link ImageSourceSolver.World}. It deliberately stops
  * at the geometry/material/occlusion layer and does not allocate OpenAL
- * sources or FIRs; the caller can use the resulting path count and timing to
- * decide between a per-tap source pool and a late-reflection bus.
+ * sources or FIRs; callers build either premium per-tap paths or geometric
+ * late-field bus taps from the validated result.
  *
  * <p>Only specular paths are generated. The path key contains the full plane
  * sequence, e.g. {@code 0:Z-8000>X-6000}, so two different bounce orders are

@@ -166,14 +166,32 @@ public final class PartitionedConvolver {
 		if (rir == null) {
 			throw new IllegalArgumentException("rir must not be null");
 		}
-		if (rir.sampleRate() != sampleRate) {
-			throw new IllegalArgumentException("RIR sample rate " +
-				rir.sampleRate() + " does not match " + sampleRate);
-		}
 		if (rir.channels() != channels) {
 			throw new IllegalArgumentException("RIR has " + rir.channels() +
 				" channels, convolver expects " + channels);
 		}
+		return prepareKernel(rir, sampleRate, blockFrames, maxPartitions);
+	}
+
+	/**
+	 * Stateless RIR preparation: builds the partition spectra without touching
+	 * any live convolver state, so it can run on a client/background thread.
+	 */
+	public static PreparedKernel prepareKernel(SpatialRir rir, int sampleRate,
+											   int blockFrames,
+											   int maxPartitions) {
+		if (rir == null) {
+			throw new IllegalArgumentException("rir must not be null");
+		}
+		if (rir.sampleRate() != sampleRate) {
+			throw new IllegalArgumentException("RIR sample rate " +
+				rir.sampleRate() + " does not match " + sampleRate);
+		}
+		int channels = rir.channels();
+		if (channels <= 0) {
+			throw new IllegalArgumentException("RIR needs channels");
+		}
+		int fftSize = blockFrames * 2;
 		int frames = rir.frames();
 		int partitions = Math.max(1,
 			(frames + blockFrames - 1) / blockFrames);
@@ -183,6 +201,8 @@ public final class PartitionedConvolver {
 				" (" + maxPartitions * blockFrames + " frames)");
 		}
 		double[][][] spectra = new double[channels][partitions][fftSize * 2];
+		double[] segmentRe = new double[fftSize];
+		double[] segmentIm = new double[fftSize];
 		for (int channel = 0; channel < channels; channel++) {
 			float[] taps = rir.samples()[channel];
 			for (int partition = 0; partition < partitions; partition++) {

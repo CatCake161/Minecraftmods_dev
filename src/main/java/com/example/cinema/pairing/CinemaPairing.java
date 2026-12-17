@@ -237,13 +237,15 @@ public final class CinemaPairing {
 
 		BlockPos previousOwner = ScreenBlockEntity.findOwner(level, screenPos);
 		if (previousOwner != null && !previousOwner.equals(projector.getBlockPos())) {
-			boolean stillActive = false;
-			if (level.isLoaded(previousOwner)
+			boolean previousOwnerLoaded = level.isLoaded(previousOwner);
+			boolean previousOwnerOwnsSameScreen = false;
+			if (previousOwnerLoaded
 				&& level.getBlockEntity(previousOwner) instanceof ProjectorBlockEntity old) {
 				BlockPos oldScreen = old.screenPos();
-				stillActive = oldScreen != null && sameScreen(level, oldScreen, screenPos);
+				previousOwnerOwnsSameScreen = oldScreen != null
+					&& sameScreen(level, oldScreen, screenPos);
 			}
-			if (stillActive) {
+			if (!canReclaimScreen(previousOwnerLoaded, previousOwnerOwnsSameScreen)) {
 				action(player, "message.cinema.pair.screen_occupied");
 				return false;
 			}
@@ -260,6 +262,15 @@ public final class CinemaPairing {
 		CinemaLog.info(CinemaLog.PAIRING, "linked projector {} to screen {}",
 			projector.getBlockPos().toShortString(), screenPos.toShortString());
 		return true;
+	}
+
+	/**
+	 * A previous screen owner in an unloaded chunk is conservatively kept rather
+	 * than treated as removed, so chunk unload cannot steal another projector's screen.
+	 */
+	static boolean canReclaimScreen(boolean previousOwnerLoaded,
+									boolean previousOwnerOwnsSameScreen) {
+		return previousOwnerLoaded && !previousOwnerOwnsSameScreen;
 	}
 
 	private static boolean linkReceiverSpeaker(AvReceiverBlockEntity receiver,

@@ -108,11 +108,8 @@ public final class CinemaVideoTexture extends AbstractTexture {
 	}
 
 	private static boolean finishUploadsEnabled() {
-		if (CinemaClientConfig.glFinishOverride()) {
-			return Boolean.parseBoolean(
-				System.getProperty(CinemaClientConfig.VIDEO_GL_FINISH_PROPERTY));
-		}
-		return CinemaClientConfig.get().videoGlFinish();
+		return CinemaClientConfig.glFinishOverride()
+			|| CinemaClientConfig.get().videoGlFinish();
 	}
 
 	/**

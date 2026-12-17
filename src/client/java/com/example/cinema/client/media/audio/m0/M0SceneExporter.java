@@ -7,10 +7,11 @@ import com.example.cinema.client.media.AvReceiverPlaybackManager;
 import com.example.cinema.client.media.audio.AcousticScale;
 import com.example.cinema.client.media.audio.acoustics.geometry.AcousticVoxelGrid;
 import com.example.cinema.client.media.audio.acoustics.room.AcousticMaterial;
-import com.example.cinema.client.media.audio.acoustics.room.AcousticRoom;
 import com.example.cinema.client.media.audio.acoustics.scene.AcousticScene;
 import com.example.cinema.client.media.audio.acoustics.scene.AcousticSpeaker;
-import com.example.cinema.client.media.audio.acoustics.scene.RoomAcousticSnapshot;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneAnalysis;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneTruth;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneTruthBuilder;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -30,6 +31,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 
 /**
  * M0 export: captures the current client room as a reproducible bundle for
@@ -64,8 +66,8 @@ public final class M0SceneExporter {
 	private static final int MAX_NAME_LENGTH = 40;
 	/**
 	 * Temporary M0 workaround: only speakers within this distance of the active
-	 * receiver belong to the exported room. RoomDetector scans 48 m and can pick
-	 * up another cinema; the real fix is multi-plane room detection.
+	 * receiver belong to the exported room. The scene grid scans 48 m and can
+	 * pick up another cinema; the real fix is multi-plane room detection.
 	 */
 	private static final double SPEAKER_CLUSTER_RADIUS = 32.0;
 	private static final DateTimeFormatter STAMP =
@@ -76,7 +78,8 @@ public final class M0SceneExporter {
 
 	public record Result(Path directory, int sizeX, int sizeY, int sizeZ,
 						 int solidCells, int quads, int vertices,
-						 int speakers, List<String> materials) {
+						 int speakers, List<String> materials,
+						 String fingerprint) {
 	}
 
 	public static Result export(Minecraft client, String name, int margin)
@@ -85,7 +88,7 @@ public final class M0SceneExporter {
 			throw new IOException("no client world/player");
 		}
 		long start = System.nanoTime();
-		RoomAcousticSnapshot snapshot = AcousticScene.refresh(client);
+		AcousticSceneTruth snapshot = AcousticScene.refresh(client);
 		if (snapshot == null) {
 			throw new IOException("room detection returned no snapshot");
 		}
@@ -107,9 +110,12 @@ public final class M0SceneExporter {
 			throw new IOException("no speakers assigned to the receiver; "
 				+ "wire at least one speaker before exporting");
 		}
-		int[] bounds = bounds(snapshot, level, margin, speakers);
-		long cells = (long) (bounds[3] - bounds[0] + 1)
-			* (bounds[4] - bounds[1] + 1) * (bounds[5] - bounds[2] + 1);
+		int effectiveMargin = Math.max(0, Math.min(
+			AcousticSceneTruthBuilder.MAX_MARGIN, margin));
+		int[] bounds = AcousticSceneTruthBuilder.boundsAround(eye, speakers,
+			effectiveMargin, level.getMinBuildHeight(),
+			level.getMaxBuildHeight() - 1);
+		long cells = AcousticSceneTruthBuilder.cellCount(bounds);
 		if (cells <= 0 || cells > AcousticVoxelGrid.MAX_CELLS) {
 			throw new IOException("voxel box too large: " + cells + " cells ("
 				+ (bounds[3] - bounds[0] + 1) + "x"
@@ -117,8 +123,9 @@ public final class M0SceneExporter {
 				+ (bounds[5] - bounds[2] + 1)
 				+ "); reduce margin or select a smaller room");
 		}
-		AcousticVoxelGrid grid = AcousticVoxelGrid.from(level, bounds[0],
-			bounds[1], bounds[2], bounds[3], bounds[4], bounds[5]);
+		AcousticSceneTruth truth = AcousticSceneTruthBuilder.fromWorldBounds(
+			level, bounds, snapshot.listener(), speakers, snapshot.version());
+		AcousticVoxelGrid grid = truth.grid();
 		int screenCells = screenCellCount(grid);
 		grid = openScreens(grid);
 		int solid = 0;
@@ -142,19 +149,19 @@ public final class M0SceneExporter {
 			throw new IOException("no solid/air interfaces inside the voxel box; "
 				+ "increase margin or stand inside the room");
 		}
-		if (snapshot.room() == null || !snapshot.room().valid()) {
+		AcousticSceneAnalysis roomAnalysis = snapshot.analysis();
+		if (!roomAnalysis.valid()) {
 			CinemaLog.warn(CinemaLog.ACOUSTICS,
-				"m0 export: room detection is invalid ({}); the export uses "
+				"m0 export: scene analysis is invalid ({}); the export uses "
 					+ "listener/speaker bounds only",
-				snapshot.room() == null ? "no room"
-					: snapshot.room().fallbackReason());
+				roomAnalysis.fallbackReason());
 		}
 
 		Path directory = createDirectory(name);
 		Files.createDirectories(directory.resolve("pffdtd"));
 		writeVoxels(directory.resolve("voxels.bin"), grid, scale);
-		writeScene(directory.resolve("scene.json"), snapshot, grid, bounds,
-			margin, scale, speakers, model.materials());
+		writeScene(directory.resolve("scene.json"), truth, grid,
+			bounds, effectiveMargin, scale, speakers, model.materials());
 		Files.writeString(directory.resolve("pffdtd").resolve("model.json"),
 			pretty(model.json()), StandardCharsets.UTF_8);
 		Files.writeString(directory.resolve("pffdtd").resolve("materials.json"),
@@ -164,57 +171,27 @@ public final class M0SceneExporter {
 		CinemaLog.info(CinemaLog.ACOUSTICS,
 			"m0 export: cells={}x{}x{} solid={} quads={} vertices={} "
 				+ "airCells={} screenCells={} speakers={} materials={} "
-				+ "elapsed={} ms dir={}",
+				+ "fingerprint={} elapsed={} ms dir={}",
 			grid.sizeX, grid.sizeY, grid.sizeZ, solid, model.quads(),
 			model.vertices(), model.roomAirCells(), screenCells,
-			speakers.size(), model.materials().size(),
+			speakers.size(), model.materials().size(), truth.fingerprint(),
 			(System.nanoTime() - start) / 1_000_000L, directory);
 		return new Result(directory, grid.sizeX, grid.sizeY, grid.sizeZ, solid,
 			model.quads(), model.vertices(), speakers.size(),
-			model.materials());
+			model.materials(), truth.fingerprint());
 	}
 
 	/**
 	 * Inclusive voxel bounds around the listener and the receiver-local
-	 * speakers. The detected room box is deliberately not used: multi-plane
-	 * rooms make that box unstable (see ROOM-DETECTION-MULTIPLANE.md). M0 uses
-	 * the voxel snapshot as geometry truth and only needs enough margin to
-	 * include the walls around the listener/speakers.
+	 * speakers (canonical truth bounds: listener/speaker floors + margin,
+	 * clamped to build height). M0 uses the canonical voxel scene as its
+	 * geometry truth without consulting the legacy room box.
 	 */
-	static int[] bounds(RoomAcousticSnapshot snapshot, ClientLevel level,
+	static int[] bounds(AcousticSceneTruth snapshot, ClientLevel level,
 						int margin, List<AcousticSpeaker> speakers) {
-		int safeMargin = Math.max(0, Math.min(32, margin));
-		Vec3 eye = snapshot.listener().eye();
-		double minX = eye.x;
-		double maxX = eye.x;
-		double minY = eye.y;
-		double maxY = eye.y;
-		double minZ = eye.z;
-		double maxZ = eye.z;
-		for (AcousticSpeaker speaker : speakers) {
-			if (speaker.role() == SpeakerRole.NONE) {
-				continue;
-			}
-			Vec3 position = speaker.position();
-			minX = Math.min(minX, position.x);
-			maxX = Math.max(maxX, position.x);
-			minY = Math.min(minY, position.y);
-			maxY = Math.max(maxY, position.y);
-			minZ = Math.min(minZ, position.z);
-			maxZ = Math.max(maxZ, position.z);
-		}
-		int x0 = (int) Math.floor(minX) - safeMargin;
-		int x1 = (int) Math.ceil(maxX) + safeMargin;
-		int z0 = (int) Math.floor(minZ) - safeMargin;
-		int z1 = (int) Math.ceil(maxZ) + safeMargin;
-		int y0 = Math.max(level.getMinBuildHeight(),
-			(int) Math.floor(minY) - safeMargin);
-		int y1 = Math.min(level.getMaxBuildHeight() - 1,
-			(int) Math.ceil(maxY) + safeMargin);
-		if (x1 < x0 || y1 < y0 || z1 < z0) {
-			throw new IllegalArgumentException("empty voxel box");
-		}
-		return new int[]{x0, y0, z0, x1, y1, z1};
+		return AcousticSceneTruthBuilder.boundsAround(snapshot.listener().eye(),
+			speakers, margin, level.getMinBuildHeight(),
+			level.getMaxBuildHeight() - 1);
 	}
 
 	private static AvReceiverPlayback nearestPlayback(Vec3 eye) {
@@ -338,7 +315,7 @@ public final class M0SceneExporter {
 		}
 	}
 
-	private static void writeScene(Path file, RoomAcousticSnapshot snapshot,
+	private static void writeScene(Path file, AcousticSceneTruth truth,
 								   AcousticVoxelGrid grid, int[] bounds,
 								   int margin, double scale,
 								   List<AcousticSpeaker> speakers,
@@ -347,6 +324,16 @@ public final class M0SceneExporter {
 		root.addProperty("format", "cinema-m0-scene/1");
 		root.addProperty("created", LocalDateTime.now().toString());
 		root.addProperty("metersPerBlock", scale);
+		root.addProperty("truthSchema", AcousticSceneTruth.SCHEMA_VERSION);
+		root.addProperty("truthFingerprint", truth.fingerprint());
+		root.addProperty("truthSolidCells", truth.solidCells());
+		root.addProperty("truthAirCells", truth.airCells());
+		JsonObject truthHistogram = new JsonObject();
+		for (Map.Entry<String, Integer> entry
+			: truth.materialHistogram().entrySet()) {
+			truthHistogram.addProperty(entry.getKey(), entry.getValue());
+		}
+		root.add("truthMaterialHistogram", truthHistogram);
 		JsonObject gridJson = new JsonObject();
 		JsonArray size = new JsonArray();
 		size.add(grid.sizeX);
@@ -363,12 +350,12 @@ public final class M0SceneExporter {
 		root.add("grid", gridJson);
 
 		JsonObject listener = new JsonObject();
-		listener.add("eyeBlocks", vec(snapshot.listener().eye()));
-		listener.add("look", vec(snapshot.listener().look()));
-		listener.add("up", vec(snapshot.listener().up()));
+		listener.add("eyeBlocks", vec(truth.listener().eye()));
+		listener.add("look", vec(truth.listener().look()));
+		listener.add("up", vec(truth.listener().up()));
 		root.add("listener", listener);
 
-		AcousticRoom room = snapshot.room();
+		AcousticSceneAnalysis room = truth.analysis();
 		JsonObject roomJson = new JsonObject();
 		roomJson.addProperty("valid", room != null && room.valid());
 		if (room != null) {

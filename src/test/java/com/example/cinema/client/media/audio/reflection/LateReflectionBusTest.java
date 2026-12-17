@@ -448,6 +448,55 @@ class LateReflectionBusTest {
 		assertEquals(0, bus.tapCount());
 	}
 
+	@Test
+	void preparedTapsMatchSetTapsAndOnlySwapOnApply() {
+		long seed = 9L;
+		LateReflectionBus reference = new LateReflectionBus(SAMPLE_RATE, 1024,
+			4, 0.02);
+		LateReflectionBus prepared = new LateReflectionBus(SAMPLE_RATE, 1024,
+			4, 0.02);
+		List<LateReflectionBus.Tap> first = List.of(
+			new LateReflectionBus.Tap(0, 0.002, 0.5, 7_000.0),
+			new LateReflectionBus.Tap(1, 0.004, 0.25, 4_000.0));
+		reference.setTaps(first, 0.1, 0.0);
+		LateReflectionBus.PreparedTaps firstPrepared =
+			prepared.prepareTaps(first, 0.1, 0.0);
+		assertEquals(0, prepared.tapCount());
+		prepared.applyPreparedTaps(firstPrepared);
+		assertEquals(reference.tapCount(), prepared.tapCount());
+		Random random = new Random(seed);
+		float[][] input = new float[CHANNELS][512];
+		for (int channel = 0; channel < CHANNELS; channel++) {
+			for (int i = 0; i < 512; i++) {
+				input[channel][i] = (float) (random.nextGaussian() * 0.1);
+			}
+		}
+		float[][] referenceOut = new float[CHANNELS][512];
+		float[][] preparedOut = new float[CHANNELS][512];
+		reference.process(input, 512, referenceOut);
+		prepared.process(input, 512, preparedOut);
+		for (int channel = 0; channel < CHANNELS; channel++) {
+			assertArrayEquals(referenceOut[channel],
+				preparedOut[channel], 0.0f);
+		}
+		List<LateReflectionBus.Tap> second = List.of(
+			new LateReflectionBus.Tap(1, 0.006, 0.4, 3_000.0));
+		LateReflectionBus.PreparedTaps secondPrepared =
+			prepared.prepareTaps(second, 0.1, 0.0);
+		assertEquals(2, prepared.tapCount());
+		reference.setTaps(second, 0.1, 0.0);
+		prepared.applyPreparedTaps(secondPrepared);
+		assertEquals(reference.tapCount(), prepared.tapCount());
+		for (int block = 0; block < 3; block++) {
+			reference.process(input, 512, referenceOut);
+			prepared.process(input, 512, preparedOut);
+			for (int channel = 0; channel < CHANNELS; channel++) {
+				assertArrayEquals(referenceOut[channel],
+					preparedOut[channel], 0.0f);
+			}
+		}
+	}
+
 	private static double[] filterImpulse(MaterialReflectionFilter filter,
 										  int frames) {
 		double[] output = new double[frames];

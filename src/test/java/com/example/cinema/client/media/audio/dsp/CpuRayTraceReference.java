@@ -233,7 +233,7 @@ final class CpuRayTraceReference {
 				float scatterValue = Math.max(0.0f,
 					Math.min(1.0f, scatter[cell]));
 				energy *= reflect[cell];
-				if (energy < 1.0e-5f) {
+				if (!Float.isFinite(energy) || energy < 1.0e-5f) {
 					break;
 				}
 

@@ -9,8 +9,8 @@
 //   residual: 6th-order ghost-cell Laplacian mismatch -> 3 force slices
 //   project : 3 force slices -> modal v += dt * f
 //
-// Build with CUDA 13.4 (driver 617.42 supports PTX 9.4):
-//   nvcc -ptx -arch=sm_120 -I <cuda_crt>/include -o ard_multibox.ptx ard_multibox.cu
+// Build (portable sm_75 PTX target; verified with NVRTC 12.8):
+//   nvcc -ptx -arch=compute_75 -o ard_multibox.ptx ard_multibox.cu
 
 __constant__ float C2[7] = {
 	2.0f / 180.0f, -27.0f / 180.0f, 270.0f / 180.0f, -490.0f / 180.0f,

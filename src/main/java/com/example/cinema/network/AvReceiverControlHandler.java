@@ -5,6 +5,7 @@ import com.example.cinema.block.entity.AvReceiverBlockEntity;
 import com.example.cinema.item.RemoteBinding;
 import com.example.cinema.item.RemoteControlAccess;
 import com.example.cinema.media.MediaKey;
+import com.example.cinema.util.CinemaValidation;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -51,15 +52,48 @@ public final class AvReceiverControlHandler {
 			}
 			case PAUSE -> receiver.pause();
 			case STOP -> receiver.stop();
-			case SEEK -> receiver.seek(payload.value());
+			case SEEK -> {
+				if (!validSeek(payload.value())) {
+					error(player, "Invalid seek position");
+					return;
+				}
+				receiver.seek(payload.value());
+			}
 			case SET_VOLUME_DB -> {
+				if (!validVolumeDb(payload.value())) {
+					error(player, "Invalid volume");
+					return;
+				}
 				receiver.setVolumeDb(payload.value());
 				CinemaLog.info(CinemaLog.RECEIVER,
 					"{}: server volume -> {} dBFS",
 					avReceiverPos.toShortString(), receiver.volumeDb());
 			}
-			case SET_MUTED -> receiver.setMuted(payload.value() >= 0.5);
+			case SET_MUTED -> {
+				if (!validMute(payload.value())) {
+					error(player, "Invalid mute state");
+					return;
+				}
+				receiver.setMuted(payload.value() >= 0.5);
+			}
 		}
+	}
+
+	static boolean validSeek(double seconds) {
+		return CinemaValidation.isNonNegativeFinite(seconds);
+	}
+
+	static boolean validVolumeDb(double volumeDb) {
+		return CinemaValidation.inRange(volumeDb, AvReceiverBlockEntity.MIN_VOLUME_DB,
+			AvReceiverBlockEntity.MAX_VOLUME_DB);
+	}
+
+	static boolean validMute(double value) {
+		return CinemaValidation.inRange(value, 0.0, 1.0);
+	}
+
+	static boolean validMediaMetadata(long mediaSize, double durationSeconds) {
+		return mediaSize >= 0L && CinemaValidation.isNonNegativeFinite(durationSeconds);
 	}
 
 	private static void selectMedia(ServerPlayer player, AvReceiverBlockEntity receiver,
@@ -69,7 +103,7 @@ public final class AvReceiverControlHandler {
 			error(player, "Invalid media key");
 			return;
 		}
-		if (payload.mediaSize() < 0 || payload.durationSeconds() < 0) {
+		if (!validMediaMetadata(payload.mediaSize(), payload.durationSeconds())) {
 			error(player, "Invalid media metadata");
 			return;
 		}

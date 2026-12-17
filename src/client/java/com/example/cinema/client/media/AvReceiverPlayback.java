@@ -27,11 +27,14 @@ import com.example.cinema.client.media.audio.acoustics.propagation.AirAbsorption
 import com.example.cinema.client.media.audio.acoustics.propagation.OcclusionResult;
 import com.example.cinema.client.media.audio.acoustics.propagation.OcclusionScanner;
 import com.example.cinema.client.media.audio.acoustics.room.AcousticMaterial;
-import com.example.cinema.client.media.audio.acoustics.room.AcousticRoom;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneAnalysis;
 import com.example.cinema.client.media.audio.acoustics.room.AcousticSurface;
 import com.example.cinema.client.media.audio.debug.SourceDebugPoint;
+import com.example.cinema.client.media.audio.acoustics.scene.AcousticListener;
 import com.example.cinema.client.media.audio.acoustics.scene.AcousticScene;
-import com.example.cinema.client.media.audio.acoustics.scene.RoomAcousticSnapshot;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneTruth;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneTruth;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneTruthBuilder;
 import com.example.cinema.client.media.audio.dsp.CudaRayTracer;
 import com.example.cinema.client.media.audio.dsp.CudaSpecularSolver;
 import com.example.cinema.client.media.audio.dsp.HighFrequencyBands;
@@ -84,6 +87,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Client-side playback proxy for one AV receiver.
@@ -167,6 +171,8 @@ public final class AvReceiverPlayback {
 	private CinemaAudioEngine audio;
 	private boolean textureRegistered;
 	private CinemaPlayer player;
+	private CompletableFuture<Void> nextStartGate =
+		CompletableFuture.completedFuture(null);
 	private String mediaKey = "";
 	private long mediaSize = -1L;
 	private String mediaSha256 = "";
@@ -820,13 +826,15 @@ public final class AvReceiverPlayback {
 			player.close();
 			player = null;
 		}
+		nextStartGate = CompletableFuture.completedFuture(null);
 	}
 
-	private void closePlayerForRestart(double nextStartSeconds) {
+	private CompletableFuture<Void> closePlayerForRestart(double nextStartSeconds) {
 		if (player != null) {
-			player.closeForRestart(nextStartSeconds);
+			nextStartGate = player.closeForRestart(nextStartSeconds);
 			player = null;
 		}
+		return nextStartGate;
 	}
 
 	private boolean open(ClientLevel level, AvReceiverBlockEntity receiver) {
@@ -881,8 +889,10 @@ public final class AvReceiverPlayback {
 
 	private boolean openAt(Path file, AvReceiverBlockEntity receiver, double expected) {
 		try {
+			CompletableFuture<Void> gate = nextStartGate;
 			player = CinemaPlayer.open(Minecraft.getInstance(), file, expected,
-				audioEngine(), textureId, texture);
+				audioEngine(), textureId, texture, gate);
+			nextStartGate = CompletableFuture.completedFuture(null);
 		} catch (Exception e) {
 			failedKey = mediaKey;
 			failedAtMillis = System.currentTimeMillis();
@@ -1201,8 +1211,8 @@ public final class AvReceiverPlayback {
 			return;
 		}
 		lastLateReflectionUpdateMillis = now;
-		RoomAcousticSnapshot snapshot = AcousticScene.snapshot();
-		AcousticRoom room = snapshot == null ? null : snapshot.room();
+		AcousticSceneTruth scene = AcousticScene.truth();
+		AcousticSceneAnalysis room = scene == null ? null : scene.analysis();
 		double[] directGains = new double[CinemaAudioEngine.CHANNELS];
 		double[] powerGains = new double[CinemaAudioEngine.CHANNELS];
 		double[] distances = new double[CinemaAudioEngine.CHANNELS];
@@ -1259,7 +1269,7 @@ public final class AvReceiverPlayback {
 	 * history capacity and hard ceiling. Without a usable room box, fall back
 	 * to that same hard/history cap instead of rejecting every path.
 	 */
-	private static ReflectionDelayLimit delayLimit(AcousticRoom room) {
+	private static ReflectionDelayLimit delayLimit(AcousticSceneAnalysis room) {
 		return ReflectionDelayBudget.forRoom(room,
 			CinemaAudioEngine.maxReflectionDelaySeconds(),
 			CinemaAudioEngine.historySafeDelaySeconds());
@@ -1289,9 +1299,9 @@ public final class AvReceiverPlayback {
 		debugForward = forward;
 		debugLevel = level;
 		long now = System.currentTimeMillis();
-		RoomAcousticSnapshot snapshot = AcousticScene.snapshot();
-		AcousticRoom room = snapshot == null ? null : snapshot.room();
-		long snapshotVersion = snapshot == null ? 0L : snapshot.version();
+		AcousticSceneTruth scene = AcousticScene.truth();
+		AcousticSceneAnalysis room = scene == null ? null : scene.analysis();
+		long snapshotVersion = scene == null ? 0L : scene.version();
 		long roomVersion = room == null ? 0L : room.reflectionKey();
 		ReflectionDelayLimit reflectionLimit = delayLimit(room);
 		lateBusRt60Seconds = room == null ? 0.0 : room.rt60MidMeters();
@@ -1608,7 +1618,7 @@ public final class AvReceiverPlayback {
 				receiverPos.toShortString(), allSources.size(), sources.size(),
 				premiumOrder2Sources.size(),
 				taps.size(), gpuSpecular.size(), seeds.size(),
-				snapshot == null ? "none" : Long.toString(snapshotVersion),
+				scene == null ? "none" : Long.toString(snapshotVersion),
 				room == null ? "none"
 					: room.sizeLabel() + " (acoustic "
 						+ room.acousticSizeLabel() + ")",
@@ -3329,7 +3339,7 @@ public final class AvReceiverPlayback {
 			long gridNanos = 0L;
 			if (rebuild) {
 				long gridStart = System.nanoTime();
-				rtGrid = buildRtGrid(level, listener);
+				rtGrid = buildRtGrid(level, listener, forward);
 				gridNanos = System.nanoTime() - gridStart;
 				if (rtGrid == null) {
 					rtGridFailed = true;
@@ -3567,99 +3577,47 @@ public final class AvReceiverPlayback {
 		}
 	}
 
-	private AcousticVoxelGrid buildRtGrid(ClientLevel level, Vec3 listener) {
-		RoomAcousticSnapshot snapshot = AcousticScene.snapshot();
-		AcousticRoom room = snapshot == null ? null : snapshot.room();
-		if (room != null && !room.valid()) {
-			room = null;
-		}
-		int minBuildHeight = level.getMinBuildHeight();
-		int maxBuildHeight = level.getMaxBuildHeight() - 1;
-		int[] bounds = rtGridBounds(listener.x, listener.y, listener.z,
-			physicalSpeakerWorldPositions, room, minBuildHeight,
-			maxBuildHeight, RT_GRID_MARGIN);
-		long cells = cellCount(bounds);
-		if (cells > AcousticVoxelGrid.MAX_CELLS && room != null) {
-			// Do not fall back to a listener/speaker box: that cuts through
-			// the room and makes the kernel treat outside-grid as clear air.
-			// Keep the CPU/order-2 late path instead of tracing a false room.
+	/**
+	 * Builds the RT voxel grid from the canonical scene truth: bounds depend
+	 * only on listener, physical speakers and {@link #RT_GRID_MARGIN}, never on
+	 * the legacy room box. The listener-connected air view is derived by
+	 * {@link AcousticSceneTruth#connectedGrid()}.
+	 */
+	private AcousticVoxelGrid buildRtGrid(ClientLevel level, Vec3 listener,
+										  Vec3 forward) {
+		int[] bounds;
+		try {
+			bounds = AcousticSceneTruthBuilder.boundsAround(listener,
+				physicalSpeakerWorldPositions, RT_GRID_MARGIN,
+				level.getMinBuildHeight(), level.getMaxBuildHeight() - 1);
+		} catch (IllegalArgumentException e) {
 			CinemaLog.warn(CinemaLog.RECEIVER,
-				"{}: ray-trace grid with room bounds too large ({} cells), "
-					+ "disabling RT for this room",
-				receiverPos.toShortString(), cells);
+				"{}: canonical ray-trace bounds failed ({}), disabling RT "
+					+ "for this room",
+				receiverPos.toShortString(), e.getMessage());
 			return null;
 		}
+		long cells = AcousticSceneTruthBuilder.cellCount(bounds);
 		if (cells <= 0 || cells > AcousticVoxelGrid.MAX_CELLS) {
 			CinemaLog.warn(CinemaLog.RECEIVER,
-				"{}: ray-trace grid too large ({} cells), skipping",
+				"{}: canonical ray-trace grid too large ({} cells), skipping",
 				receiverPos.toShortString(), cells);
 			return null;
 		}
-		AcousticVoxelGrid grid = AcousticVoxelGrid.from(level, bounds[0],
-			bounds[1], bounds[2], bounds[3], bounds[4], bounds[5]);
-		int startX = (int) Math.floor(listener.x - grid.originX);
-		int startY = (int) Math.floor(listener.y - grid.originY);
-		int startZ = (int) Math.floor(listener.z - grid.originZ);
-		return grid.connectedAirOnly(startX, startY, startZ);
-	}
-
-	/**
-	 * Inclusive voxel bounds for the RT grid: listener + speakers, optionally
-	 * unioned with the detected room box, then grown by {@code margin} and
-	 * clamped to the build height. Returns null when the box is empty.
-	 */
-	static int[] rtGridBounds(double listenerX, double listenerY,
-							  double listenerZ, float[][] speakerPositions,
-							  AcousticRoom room, int minBuildHeight,
-							  int maxBuildHeight, int margin) {
-		double minX = listenerX;
-		double maxX = listenerX;
-		double minY = listenerY;
-		double maxY = listenerY;
-		double minZ = listenerZ;
-		double maxZ = listenerZ;
-		if (speakerPositions != null) {
-			for (float[] position : speakerPositions) {
-				if (position == null) {
-					continue;
-				}
-				minX = Math.min(minX, position[0]);
-				maxX = Math.max(maxX, position[0]);
-				minY = Math.min(minY, position[1]);
-				maxY = Math.max(maxY, position[1]);
-				minZ = Math.min(minZ, position[2]);
-				maxZ = Math.max(maxZ, position[2]);
-			}
-		}
-		if (room != null && room.valid()) {
-			Vec3 acousticMin = room.acousticMin();
-			Vec3 acousticMax = room.acousticMax();
-			minX = Math.min(minX, acousticMin.x);
-			maxX = Math.max(maxX, acousticMax.x);
-			minY = Math.min(minY, acousticMin.y);
-			maxY = Math.max(maxY, acousticMax.y);
-			minZ = Math.min(minZ, acousticMin.z);
-			maxZ = Math.max(maxZ, acousticMax.z);
-		}
-		int x0 = (int) Math.floor(minX) - margin;
-		int x1 = (int) Math.ceil(maxX) + margin;
-		int z0 = (int) Math.floor(minZ) - margin;
-		int z1 = (int) Math.ceil(maxZ) + margin;
-		int y0 = Math.max(minBuildHeight, (int) Math.floor(minY) - margin);
-		int y1 = Math.min(maxBuildHeight, (int) Math.ceil(maxY) + margin);
-		if (x1 < x0 || y1 < y0 || z1 < z0) {
+		AcousticListener acousticListener = new AcousticListener(listener,
+			forward == null ? new Vec3(0.0, 0.0, -1.0) : forward,
+			new Vec3(0.0, 1.0, 0.0));
+		try {
+			AcousticSceneTruth truth = AcousticSceneTruthBuilder
+				.fromWorldBounds(level, bounds, acousticListener, List.of(),
+					lastReflectionRoomVersion);
+			return truth.connectedGrid();
+		} catch (RuntimeException e) {
+			CinemaLog.warn(CinemaLog.RECEIVER,
+				"{}: canonical ray-trace scene build failed ({}), skipping RT",
+				receiverPos.toShortString(), e.getMessage());
 			return null;
 		}
-		return new int[]{x0, y0, z0, x1, y1, z1};
-	}
-
-	private static long cellCount(int[] bounds) {
-		if (bounds == null) {
-			return 0L;
-		}
-		return (long) (bounds[3] - bounds[0] + 1)
-			* (bounds[4] - bounds[1] + 1)
-			* (bounds[5] - bounds[2] + 1);
 	}
 
 	/** Resolves a voxel material index for the tap filter. */

@@ -29,6 +29,7 @@ import com.example.cinema.network.RemotePairingActionPayload;
 import com.example.cinema.network.RemotePairingHandler;
 import com.example.cinema.network.RemotePairingListPayload;
 import com.example.cinema.network.RemotePairingRequestPayload;
+import com.example.cinema.network.RemoteRequestLimiter;
 import com.example.cinema.network.RemoteScanHandler;
 import com.example.cinema.network.RemoteScanListPayload;
 import com.example.cinema.network.RemoteScanRequestPayload;
@@ -175,8 +176,11 @@ public class Cinema implements ModInitializer {
 
 		CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
 			ProjectorCommand.register(dispatcher));
-		ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
-			CinemaPairing.clear(handler.getPlayer().getUUID()));
+		ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+			java.util.UUID playerId = handler.getPlayer().getUUID();
+			CinemaPairing.clear(playerId);
+			RemoteRequestLimiter.clearPlayer(playerId);
+		});
 
 		ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.FUNCTIONAL_BLOCKS).register(entries -> {
 			entries.accept(SCREEN_ITEM);

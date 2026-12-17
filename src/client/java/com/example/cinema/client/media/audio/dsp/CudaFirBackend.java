@@ -39,6 +39,14 @@ final class CudaFirBackend implements FirBackend {
 	private final Memory hOldTaps;
 	private final Memory hOutput;
 	private final Memory hFade;
+	private final Memory argInput = new Memory(Long.BYTES);
+	private final Memory argTaps = new Memory(Long.BYTES);
+	private final Memory argOldTaps = new Memory(Long.BYTES);
+	private final Memory argOutput = new Memory(Long.BYTES);
+	private final Memory argFade = new Memory(Long.BYTES);
+	private final Memory argFrames = new Memory(Integer.BYTES);
+	private final Memory argTapCount = new Memory(Integer.BYTES);
+	private final Memory kernelPointers;
 	private final float[][] history;
 	private final float[][] hostTaps;
 	private final float[][] oldTaps;
@@ -65,6 +73,22 @@ final class CudaFirBackend implements FirBackend {
 		this.hasOutput = new boolean[capacity];
 		this.pendingOutputs = new float[capacity][];
 		this.pendingStreams = new int[capacity];
+		long pointerSize = Native.POINTER_SIZE;
+		kernelPointers = new Memory(pointerSize * 7L);
+		kernelPointers.setPointer(0, argInput);
+		kernelPointers.setPointer(pointerSize, argTaps);
+		kernelPointers.setPointer(pointerSize * 2L, argOldTaps);
+		kernelPointers.setPointer(pointerSize * 3L, argOutput);
+		kernelPointers.setPointer(pointerSize * 4L, argFade);
+		kernelPointers.setPointer(pointerSize * 5L, argFrames);
+		kernelPointers.setPointer(pointerSize * 6L, argTapCount);
+		argInput.setLong(0, 0L);
+		argTaps.setLong(0, 0L);
+		argOldTaps.setLong(0, 0L);
+		argOutput.setLong(0, 0L);
+		argFade.setLong(0, 0L);
+		argFrames.setInt(0, 0);
+		argTapCount.setInt(0, taps);
 
 		if (!CudaContext.ensureInitialized()) {
 			throw new IllegalStateException("CUDA context unavailable");
@@ -114,21 +138,11 @@ final class CudaFirBackend implements FirBackend {
 				String.format(Locale.ROOT, "%.0f",
 					(System.nanoTime() - started) / 1.0e6));
 		} catch (Throwable t) {
-			if (inputPtr != 0L) {
-				cuda.cuMemFreeV2(inputPtr);
-			}
-			if (tapsPtr != 0L) {
-				cuda.cuMemFreeV2(tapsPtr);
-			}
-			if (oldTapsPtr != 0L) {
-				cuda.cuMemFreeV2(oldTapsPtr);
-			}
-			if (outputPtr != 0L) {
-				cuda.cuMemFreeV2(outputPtr);
-			}
-			if (fadePtr != 0L) {
-				cuda.cuMemFreeV2(fadePtr);
-			}
+			CudaContext.freeQuietly(cuda, inputPtr);
+			CudaContext.freeQuietly(cuda, tapsPtr);
+			CudaContext.freeQuietly(cuda, oldTapsPtr);
+			CudaContext.freeQuietly(cuda, outputPtr);
+			CudaContext.freeQuietly(cuda, fadePtr);
 			throw t instanceof RuntimeException runtime ? runtime
 				: new IllegalStateException("CUDA buffer allocation failed: " + t, t);
 		} finally {
@@ -232,6 +246,9 @@ final class CudaFirBackend implements FirBackend {
 	@Override
 	public void process(int stream, float[] input, int inputOffset, int frames,
 						float[] output) {
+		if (closed) {
+			throw new IllegalStateException("CUDA backend is closed");
+		}
 		if (frames != currentFrames) {
 			throw new IllegalArgumentException(
 				"block size mismatch: " + frames + " != " + currentFrames);
@@ -256,6 +273,9 @@ final class CudaFirBackend implements FirBackend {
 
 	@Override
 	public void endBlock() {
+		if (closed) {
+			throw new IllegalStateException("CUDA backend is closed");
+		}
 		if (activeCount == 0) {
 			return;
 		}
@@ -275,16 +295,21 @@ final class CudaFirBackend implements FirBackend {
 				"cuMemcpyHtoD old taps");
 			CudaContext.check(cuda.cuMemcpyHtoDV2(dFade, hFade, fadeBytes),
 				"cuMemcpyHtoD fade");
-			KernelArgs args = kernelParams(dInput, dTaps, dOldTaps, dOutput,
-				dFade, currentFrames, taps);
+			argInput.setLong(0, dInput);
+			argTaps.setLong(0, dTaps);
+			argOldTaps.setLong(0, dOldTaps);
+			argOutput.setLong(0, dOutput);
+			argFade.setLong(0, dFade);
+			argFrames.setInt(0, currentFrames);
+			argTapCount.setInt(0, taps);
 			int gridY = (currentFrames + BLOCK_THREADS - 1) / BLOCK_THREADS;
 			try {
 				CudaContext.check(cuda.cuLaunchKernel(function,
 					count, gridY, 1,
 					BLOCK_THREADS, 1, 1,
-					0, null, args.pointers(), null), "cuLaunchKernel");
+					0, null, kernelPointers, null), "cuLaunchKernel");
 			} finally {
-				Reference.reachabilityFence(args);
+				Reference.reachabilityFence(kernelPointers);
 			}
 			CudaContext.check(cuda.cuMemcpyDtoHV2(hOutput, dOutput, outputBytes),
 				"cuMemcpyDtoH output");
@@ -332,24 +357,16 @@ final class CudaFirBackend implements FirBackend {
 			return;
 		}
 		closed = true;
+		activeCount = 0;
+		Arrays.fill(pendingOutputs, null);
 		CudaContext.lock();
 		try {
 			CudaContext.setCurrent();
-			if (dInput != 0L) {
-				cuda.cuMemFreeV2(dInput);
-			}
-			if (dTaps != 0L) {
-				cuda.cuMemFreeV2(dTaps);
-			}
-			if (dOldTaps != 0L) {
-				cuda.cuMemFreeV2(dOldTaps);
-			}
-			if (dOutput != 0L) {
-				cuda.cuMemFreeV2(dOutput);
-			}
-			if (dFade != 0L) {
-				cuda.cuMemFreeV2(dFade);
-			}
+			CudaContext.freeQuietly(cuda, dInput);
+			CudaContext.freeQuietly(cuda, dTaps);
+			CudaContext.freeQuietly(cuda, dOldTaps);
+			CudaContext.freeQuietly(cuda, dOutput);
+			CudaContext.freeQuietly(cuda, dFade);
 		} finally {
 			CudaContext.releaseCurrent();
 			CudaContext.unlock();
@@ -372,41 +389,4 @@ final class CudaFirBackend implements FirBackend {
 		return true;
 	}
 
-	/**
-	 * Argument blocks and the driver's pointer table. The caller must keep this
-	 * object reachable until after {@code cuLaunchKernel} returns.
-	 */
-	private record KernelArgs(Memory[] values, Memory pointers) {
-	}
-
-	private static KernelArgs kernelParams(long input, long taps, long oldTaps,
-										  long output, long fade, int frames,
-										  int tapCount) {
-		Memory argInput = new Memory(Long.BYTES);
-		Memory argTaps = new Memory(Long.BYTES);
-		Memory argOldTaps = new Memory(Long.BYTES);
-		Memory argOutput = new Memory(Long.BYTES);
-		Memory argFade = new Memory(Long.BYTES);
-		Memory argFrames = new Memory(Integer.BYTES);
-		Memory argTapCount = new Memory(Integer.BYTES);
-		argInput.setLong(0, input);
-		argTaps.setLong(0, taps);
-		argOldTaps.setLong(0, oldTaps);
-		argOutput.setLong(0, output);
-		argFade.setLong(0, fade);
-		argFrames.setInt(0, frames);
-		argTapCount.setInt(0, tapCount);
-
-		int pointerSize = Native.POINTER_SIZE;
-		Memory pointers = new Memory((long) pointerSize * 7);
-		pointers.setPointer(0, argInput);
-		pointers.setPointer(pointerSize, argTaps);
-		pointers.setPointer(pointerSize * 2L, argOldTaps);
-		pointers.setPointer(pointerSize * 3L, argOutput);
-		pointers.setPointer(pointerSize * 4L, argFade);
-		pointers.setPointer(pointerSize * 5L, argFrames);
-		pointers.setPointer(pointerSize * 6L, argTapCount);
-		return new KernelArgs(new Memory[]{argInput, argTaps, argOldTaps,
-			argOutput, argFade, argFrames, argTapCount}, pointers);
-	}
 }

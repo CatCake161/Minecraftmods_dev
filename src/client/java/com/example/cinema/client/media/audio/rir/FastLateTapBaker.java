@@ -21,6 +21,8 @@ import java.util.List;
 public final class FastLateTapBaker {
 	private static final double MIN_DAMPING_HZ = 200.0;
 	private static final double MAX_DAMPING_FRACTION = 0.49;
+	private static final int MAX_RESPONSE_FRAMES = 8_000_000;
+	private static final long MAX_TOTAL_SAMPLES = 32_000_000L;
 
 	private FastLateTapBaker() {
 	}
@@ -34,12 +36,25 @@ public final class FastLateTapBaker {
 		if (sampleRate <= 0 || frames <= 0 || outputChannels <= 0) {
 			throw new IllegalArgumentException("invalid bake dimensions");
 		}
-		if (!(responseSeconds > 0.0)) {
+		if (!Double.isFinite(responseSeconds) || !(responseSeconds > 0.0)) {
 			throw new IllegalArgumentException(
-				"response seconds must be positive");
+				"response seconds must be positive and finite");
+		}
+		if (outputChannels > LateReflectionBus.MAX_OUTPUT_CHANNELS) {
+			throw new IllegalArgumentException("too many output channels");
+		}
+		if ((long) LateReflectionBus.CHANNELS * outputChannels * frames
+			> MAX_TOTAL_SAMPLES) {
+			throw new IllegalArgumentException("bake output is too large");
+		}
+		double requestedFrames = responseSeconds * sampleRate;
+		if (!Double.isFinite(requestedFrames) || requestedFrames <= 0.0
+			|| requestedFrames > MAX_RESPONSE_FRAMES) {
+			throw new IllegalArgumentException(
+				"response is too long for the sample rate");
 		}
 		int responseFrames = Math.max(1,
-			(int) Math.ceil(responseSeconds * sampleRate));
+			(int) Math.ceil(requestedFrames));
 		float[][][] samples = new float[LateReflectionBus.CHANNELS]
 			[outputChannels][frames];
 		for (LateReflectionBus.Tap tap : taps) {
@@ -55,10 +70,14 @@ public final class FastLateTapBaker {
 								LateReflectionBus.Tap tap, int sampleRate,
 								int responseFrames) {
 		int input = tap.channel();
+		int frames = samples[input][0].length;
 		double delayFrames = tap.delaySeconds() * sampleRate;
+		if (!Double.isFinite(delayFrames) || delayFrames < 0.0
+			|| delayFrames >= frames) {
+			return;
+		}
 		int delay = (int) Math.floor(delayFrames);
 		double fraction = delayFrames - delay;
-		int frames = samples[input][0].length;
 		int length = Math.min(responseFrames, frames - delay);
 		if (length <= 0) {
 			return;

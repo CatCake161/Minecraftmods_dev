@@ -2,11 +2,10 @@ package com.example.cinema.client.media.audio;
 
 import com.example.cinema.client.media.audio.acoustics.path.ReflectionDelayBudget;
 import com.example.cinema.client.media.audio.acoustics.path.ReflectionDelayLimit;
-import com.example.cinema.client.media.audio.acoustics.room.AcousticRoom;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneAnalysis;
+import com.example.cinema.client.media.audio.acoustics.truth.SyntheticSceneTruth;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
-
-import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -50,22 +49,23 @@ class AcousticScaleTest {
 	@Test
 	void roomAndDelayBudgetUseMetres() {
 		AcousticScale.setMetersPerBlock(1.0);
-		AcousticRoom room = AcousticRoom.box(Vec3.ZERO,
-			new Vec3(5.0, 4.0, 3.0), List.of(), true, "");
-		double rt60Blocks = room.rt60Mid();
-		double schroederBlocks = room.schroederHz();
+		AcousticSceneAnalysis analysis = SyntheticSceneTruth.airBox(5, 4, 3,
+			Vec3.ZERO, new Vec3(2.5, 2.0, 1.5), 1L, 0L).analysis();
+		double rt60Blocks = analysis.rt60Mid();
+		double schroederBlocks = analysis.schroederHz();
 		AcousticScale.setMetersPerBlock(0.5);
 		try {
-			assertEquals(2.5, room.widthMeters(), EPS);
-			assertEquals(7.5, room.volumeMeters3(), EPS);
-			assertEquals(room.surfaceArea() * 0.25,
-				room.surfaceAreaMeters2(), EPS);
-			assertEquals(rt60Blocks * 0.5, room.rt60MidMeters(), EPS);
-			assertEquals(schroederBlocks * 2.0, room.schroederHz(), 1.0e-6);
+			assertEquals(2.5, analysis.widthMeters(), EPS);
+			assertEquals(7.5, analysis.volumeMeters3(), EPS);
+			assertEquals(analysis.surfaceArea() * 0.25,
+				analysis.surfaceAreaMeters2(), EPS);
+			assertEquals(rt60Blocks * 0.5, analysis.rt60MidMeters(), EPS);
+			assertEquals(schroederBlocks * 2.0, analysis.schroederHz(),
+				1.0e-6);
 
-			ReflectionDelayLimit limit = ReflectionDelayBudget.forRoom(room,
-				2.0, 2.0);
-			assertEquals(3.0 * room.diagonalMeters() / 343.0,
+			ReflectionDelayLimit limit = ReflectionDelayBudget.forRoom(
+				analysis, 2.0, 2.0);
+			assertEquals(3.0 * analysis.diagonalMeters() / 343.0,
 				limit.maxDelaySeconds(2), EPS);
 		} finally {
 			AcousticScale.setMetersPerBlock(

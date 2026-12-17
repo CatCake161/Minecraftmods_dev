@@ -1,6 +1,6 @@
 package com.example.cinema.client.media.audio.acoustics.path;
 
-import com.example.cinema.client.media.audio.acoustics.room.AcousticRoom;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneAnalysis;
 
 /**
  * Conservative room/order budget for geometric reflection delays.
@@ -36,7 +36,7 @@ public record ReflectionDelayBudget(double roomDiagonalMeters,
 	 * room box is unavailable. The fallback keeps the solver usable before the
 	 * first room detection instead of rejecting every reflection.
 	 */
-	public static ReflectionDelayLimit forRoom(AcousticRoom room,
+	public static ReflectionDelayLimit forRoom(AcousticSceneAnalysis room,
 											   double hardCapSeconds,
 											   double historySafeSeconds) {
 		double hardCap = finiteNonNegative(hardCapSeconds);

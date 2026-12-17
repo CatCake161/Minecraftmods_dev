@@ -64,13 +64,12 @@ client/media/
 │  │  ├─ FirBackend.java / CpuFirBackend.java / CudaFirBackend.java
 │  │  └─ CudaContext / CudaRayTracer / CudaSpecularSolver / ArdCudaSolver / ArdMultiBoxCudaSolver
 │  ├─ acoustics/
-│  │  ├─ room/                    // 房间盒体、材质、表面、检测
-│  │  │  ├─ AcousticRoom.java / RoomDetector.java / RoomFill.java
-│  │  │  ├─ RoomFloodFill.java / AcousticSurface.java
+│  │  ├─ room/                    // 房间材质、边界补全与反射表面
+│  │  │  ├─ RoomFill.java / AcousticSurface.java
 │  │  │  ├─ AcousticMaterial.java / AcousticMaterials.java
-│  │  │  └─ AxisAbsorption.java / ReflectionSurfaceMerger.java
-│  │  ├─ scene/                   // 不可变场景快照
-│  │  │  ├─ AcousticScene.java / RoomAcousticSnapshot.java
+│  │  │  └─ AxisAbsorption.java
+│  │  ├─ scene/                   // 不可变声学场景与扫描
+│  │  │  ├─ AcousticScene.java / SpeakerScanner.java
 │  │  │  └─ AcousticListener.java / AcousticSpeaker.java
 │  │  ├─ geometry/                // 镜像面、镜像源、体素与绕射
 │  │  │  ├─ Point3.java / MirrorPlane.java / MirrorPlaneDiscovery.java
@@ -160,8 +159,8 @@ acousticfir/ 算什么 FIR：扬声器 + 角度 + 空气 + 材质 + 遮挡 + 低
 | `client/media/CinemaPlayer` | `client/media/CinemaPlayer`（不变） |
 | `client/media/AvReceiverPlayback*` | `client/media/AvReceiverPlayback*`（不变） |
 | `client/media/MediaLibrary`、`LibraryRegistry` | `client/media/`（不变） |
-| `client/audio/acoustics/AcousticRoom`、`RoomDetector`、`RoomFill`、`RoomFloodFill`、`AcousticSurface`、`AcousticMaterial`、`AcousticMaterials`、`AxisAbsorption`、`ReflectionSurfaceMerger` | `client/media/audio/acoustics/room/` |
-| `client/audio/acoustics/AcousticScene`、`RoomAcousticSnapshot`、`AcousticListener`、`AcousticSpeaker` | `client/media/audio/acoustics/scene/` |
+| `client/audio/acoustics/RoomFill`、`AcousticSurface`、`AcousticMaterial`、`AcousticMaterials`、`AxisAbsorption` | `client/media/audio/acoustics/room/` |
+| `client/audio/acoustics/AcousticScene`、`AcousticListener`、`AcousticSpeaker`、`SpeakerScanner` | `client/media/audio/acoustics/scene/` |
 | `client/audio/acoustics/Point3`、`MirrorPlane`、`MirrorPlaneDiscovery`、`ImageSourceSolver`、`ImageSourcePathSolver`、`ReflectionProbe` | `client/media/audio/acoustics/geometry/` |
 | `client/audio/acoustics/ReflectionTap`、`ReflectionPathTap`、`ReflectionDelayLimit`、`ReflectionDelayBudget` | `client/media/audio/acoustics/path/` |
 | `client/audio/acoustics/OcclusionScanner`、`OcclusionProfile`、`OcclusionResult`、`client/audio/environment/AirAbsorption` | `client/media/audio/acoustics/propagation/` |
@@ -177,8 +176,6 @@ acousticfir/ 算什么 FIR：扬声器 + 角度 + 空气 + 材质 + 遮挡 + 低
 
 以下类目前是包私有，必须和调用方留在同一个包（`Fft` 自 R1 起为 public，可供 `rir/` 等复用）：
 
-- `ReflectionSurfaceMerger` ← `RoomDetector` → 一起进 `acoustics/room/`
-- `RoomFloodFill` ← `RoomDetector` → 一起进 `acoustics/room/`
 - `MaterialReflectionCurve` ← `CommonAcousticFirDesigner` → 一起进 `acousticfir/`
 
 ## 4. 线程模型
@@ -293,8 +290,8 @@ RIR 路径的消费（`RirDirectPath` / `LateRirPath` / `LowFrequencyPath`）见
 | `AudioChunk` | `media/audio` | PCM DTO |
 | `Fft` / `Biquad` / `FirProcessor` | `media/audio/dsp` | 通用 DSP 原语 |
 | `MinimumPhaseFir` / `MinimumPhaseFirDesigner` | `media/audio/dsp` | 最小相位 FIR 结果与设计 |
-| `AcousticRoom` / `RoomDetector` | `media/audio/acoustics/room` | 房间盒体、材质、检测 |
-| `AcousticScene` / `RoomAcousticSnapshot` | `media/audio/acoustics/scene` | 世界 → 不可变场景快照 |
+| `RoomFill` / `AcousticSurface` | `media/audio/acoustics/room` | 房间体素边界补全、材质表面 |
+| `AcousticScene` / `SpeakerScanner` | `media/audio/acoustics/scene` | 世界 → 不可变声学场景与扬声器扫描 |
 | `MirrorPlaneDiscovery` | `media/audio/acoustics/geometry` | 房间 → 镜像面 |
 | `ImageSourceSolver` | `media/audio/acoustics/geometry` | 一阶镜像源 |
 | `ImageSourcePathSolver` | `media/audio/acoustics/geometry` | 2/3/4 阶路径与延迟预算 |

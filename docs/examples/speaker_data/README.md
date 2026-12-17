@@ -169,10 +169,10 @@ Raw measurement grids are kept unchanged; the converter does not downsample to
   below-threshold sample, and interior dips do not truncate the range. A
   boundary at the measurement edge uses that edge. For analytic/unmeasured
   profiles the JSON value is kept.
-- `onAxis` keeps absolute SPL and the raw shape. For future per-speaker EQ, the
-  profile exposes `onAxisEqGainDb(f)` = measured on-axis SPL minus the same
-  full-band energy average. This normalizes the overall on-axis loudness
-  without flattening the measured response. Each measured on-axis sample has
+- `onAxis` keeps absolute SPL and the raw shape. For per-speaker EQ and acoustic
+  FIR shaping, the profile exposes `onAxisEqGainDb(f)` = measured on-axis SPL
+  minus the same full-band energy average. This normalizes the overall on-axis
+  loudness without flattening the measured response. Each measured on-axis sample has
   equal weight; because the raw grid is log-spaced, this is approximately
   log-frequency weighting, not a linear-frequency integral.
 - Rows are sorted by angle; the parser mirrors half-plane tables if needed.

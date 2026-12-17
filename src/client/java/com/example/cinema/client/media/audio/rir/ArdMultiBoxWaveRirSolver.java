@@ -1,7 +1,7 @@
 package com.example.cinema.client.media.audio.rir;
 
 import com.example.cinema.CinemaLog;
-import com.example.cinema.client.media.audio.acoustics.scene.RoomAcousticSnapshot;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneTruth;
 import com.example.cinema.client.media.audio.dsp.ArdMultiBoxCudaSolver;
 import com.example.cinema.client.media.audio.playback.CinemaAudioEngine;
 import net.minecraft.world.phys.Vec3;
@@ -23,7 +23,7 @@ public final class ArdMultiBoxWaveRirSolver {
 	}
 
 	public static List<SpatialRir> solveAll(ArdBoxPlan plan,
-											RoomAcousticSnapshot scene,
+											AcousticSceneTruth scene,
 											List<Vec3> sources,
 											double lengthSeconds) {
 		if (plan == null || scene == null || sources == null
@@ -39,7 +39,7 @@ public final class ArdMultiBoxWaveRirSolver {
 			throw new IllegalStateException("listener outside box plan");
 		}
 		double fc = ArdWaveRirSolver.DEFAULT_FC_HZ;
-		double t60 = scene.room().rt60Low();
+		double t60 = scene.analysis().rt60Low();
 		if (!Double.isFinite(t60) || t60 <= 0.0) {
 			t60 = 0.5;
 		}

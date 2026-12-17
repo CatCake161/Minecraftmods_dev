@@ -14,12 +14,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Decodes video with an external FFmpeg process.
@@ -29,12 +25,13 @@ import java.util.regex.Pattern;
  * bundled JavaCV build, and can use hardware decode when available.
  */
 public final class VideoDecoder implements AutoCloseable {
-	private static final Pattern PTS_TIME = Pattern.compile("pts_time:([-+0-9.eE]+)");
+	private static final int TIMESTAMP_QUEUE_CAPACITY = 64;
 	private static final int STDERR_TAIL_LINES = 16;
 
 	private final Process process;
 	private final ReadableByteChannel stdout;
-	private final BlockingQueue<Double> ptsQueue = new LinkedBlockingQueue<>(64);
+	private final ShowInfoTimestampQueue timestamps =
+		new ShowInfoTimestampQueue(TIMESTAMP_QUEUE_CAPACITY);
 	private final ArrayDeque<String> stderrTail = new ArrayDeque<>();
 	private final Thread stderrThread;
 	private final int width;
@@ -42,12 +39,12 @@ public final class VideoDecoder implements AutoCloseable {
 	private final double frameRate;
 	private final double startSeconds;
 	private final int frameBytes;
+	private final FrameTimeline timeline;
 
-	private double firstRawPts = Double.NaN;
-	private double lastPtsSeconds;
 	private int frameIndex;
 	private long decodedFrames;
 	private long lastStatsAtNanos = System.nanoTime();
+	private boolean missingTimestampLogged;
 	private volatile boolean closed;
 
 	public VideoDecoder(Path file, double startSeconds) throws Exception {
@@ -57,6 +54,7 @@ public final class VideoDecoder implements AutoCloseable {
 	public VideoDecoder(Path file, double startSeconds, Ffmpeg.VideoInfo info) throws Exception {
 		frameRate = info.frameRate() > 1.0 ? info.frameRate() : 30.0;
 		this.startSeconds = Math.max(0.0, startSeconds);
+		timeline = new FrameTimeline(this.startSeconds, frameRate);
 
 		CinemaClientConfig config = CinemaClientConfig.get();
 		Integer heightOverride = CinemaClientConfig.videoMaxHeightOverride();
@@ -77,12 +75,9 @@ public final class VideoDecoder implements AutoCloseable {
 		command.add("-hide_banner");
 		command.add("-nostdin");
 		command.add("-loglevel");
-		boolean showInfo = config.ffmpegShowInfo();
-		if (CinemaClientConfig.showInfoOverride()) {
-			showInfo = Boolean.parseBoolean(
-				System.getProperty(CinemaClientConfig.VIDEO_SHOWINFO_PROPERTY));
-		}
-		command.add(showInfo ? "info" : "error");
+		// showinfo is the canonical frame clock, so info logging and frame
+		// timestamps are always enabled.
+		command.add("info");
 		String hwaccel = CinemaClientConfig.hardwareAccelOverride();
 		if (hwaccel == null) {
 			hwaccel = config.hardwareDecode() ? "auto" : "none";
@@ -103,7 +98,7 @@ public final class VideoDecoder implements AutoCloseable {
 		command.add("-sn");
 		command.add("-dn");
 		command.add("-vf");
-		command.add(buildFilter(info, outWidth, outHeight, showInfo));
+		command.add(buildFilter(info, outWidth, outHeight));
 		command.add("-fps_mode");
 		command.add("passthrough");
 		command.add("-pix_fmt");
@@ -131,7 +126,7 @@ public final class VideoDecoder implements AutoCloseable {
 		}
 	}
 
-	private static String buildFilter(Ffmpeg.VideoInfo info, int width, int height, boolean showInfo) {
+	private static String buildFilter(Ffmpeg.VideoInfo info, int width, int height) {
 		List<String> filters = new ArrayList<>();
 		if (width != info.width() || height != info.height()) {
 			filters.add("scale=" + width + ":" + height + ":flags=bicubic");
@@ -144,9 +139,7 @@ public final class VideoDecoder implements AutoCloseable {
 			filters.add("zscale=t=bt709:p=bt709:m=bt709:r=tv");
 		}
 		filters.add("format=rgba");
-		if (showInfo) {
-			filters.add("showinfo");
-		}
+		filters.add("showinfo");
 		return String.join(",", filters);
 	}
 
@@ -155,11 +148,17 @@ public final class VideoDecoder implements AutoCloseable {
 			new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
 			String line;
 			while ((line = reader.readLine()) != null) {
-				Matcher matcher = PTS_TIME.matcher(line);
-				if (matcher.find()) {
+				FrameTimestamp timestamp = ShowInfoTimestampParser.parse(line);
+				if (timestamp != null) {
 					try {
-						ptsQueue.offer(Double.parseDouble(matcher.group(1)));
-					} catch (NumberFormatException ignored) {
+						ShowInfoTimestampQueue.PutResult result =
+							timestamps.put(timestamp.frameIndex(), timestamp.rawSeconds());
+						if (result == ShowInfoTimestampQueue.PutResult.ENDED) {
+							break;
+						}
+					} catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+						break;
 					}
 				}
 				if (!line.contains("Parsed_showinfo") && !line.isBlank()) {
@@ -172,6 +171,8 @@ public final class VideoDecoder implements AutoCloseable {
 				}
 			}
 		} catch (IOException ignored) {
+		} finally {
+			timestamps.finish();
 		}
 	}
 
@@ -179,11 +180,13 @@ public final class VideoDecoder implements AutoCloseable {
 		if (closed) {
 			return null;
 		}
-		ByteBuffer pixels = FrameBufferPool.acquire(frameBytes);
-		pixels.clear();
-		pixels.limit(frameBytes);
-		boolean eof = false;
+		FrameBufferPool.Lease lease = FrameBufferPool.acquire(frameBytes);
+		boolean transferred = false;
 		try {
+			ByteBuffer pixels = lease.buffer();
+			pixels.clear();
+			pixels.limit(frameBytes);
+			boolean eof = false;
 			while (pixels.hasRemaining()) {
 				int read = stdout.read(pixels);
 				if (read < 0) {
@@ -191,36 +194,44 @@ public final class VideoDecoder implements AutoCloseable {
 					break;
 				}
 			}
-		} catch (IOException e) {
-			pixels.clear();
-			FrameBufferPool.release(pixels);
-			throw e;
-		}
-		if (eof) {
-			FrameBufferPool.release(pixels);
-			int exit = process.waitFor();
-			if (frameIndex == 0 && exit != 0) {
-				throw new IOException("FFmpeg video decoder failed (" + exit + "): " + stderrSummary());
+			if (eof) {
+				int exit = process.waitFor();
+				if (frameIndex == 0 && exit != 0) {
+					throw new IOException("FFmpeg video decoder failed (" + exit + "): " + stderrSummary());
+				}
+				return null;
 			}
-			return null;
-		}
-		pixels.flip();
+			pixels.flip();
 
-		Double rawPts = ptsQueue.poll();
-		double pts;
-		if (rawPts != null) {
-			if (Double.isNaN(firstRawPts)) {
-				firstRawPts = rawPts;
+			FrameTimestamp timestamp;
+			try {
+				timestamp = timestamps.take(frameIndex);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				throw e;
 			}
-			pts = startSeconds + Math.max(0.0, rawPts - firstRawPts);
-		} else {
-			pts = startSeconds + frameIndex / frameRate;
+			if (closed) {
+				return null;
+			}
+			if (timestamp == null && !missingTimestampLogged) {
+				missingTimestampLogged = true;
+				CinemaLog.warn(CinemaLog.VIDEO_DECODER,
+					"FFmpeg showinfo timestamp missing at frame {}; using {} fps fallback for missing frames",
+					frameIndex, String.format("%.3f", frameRate));
+			}
+			double rawPts = timestamp != null ? timestamp.rawSeconds() : Double.NaN;
+			double pts = timeline.next(rawPts);
+			frameIndex++;
+			decodedFrames++;
+			logStatsIfNeeded();
+			VideoFrame frame = new VideoFrame(lease, width, height, pts);
+			transferred = true;
+			return frame;
+		} finally {
+			if (!transferred) {
+				lease.release();
+			}
 		}
-		lastPtsSeconds = pts;
-		frameIndex++;
-		decodedFrames++;
-		logStatsIfNeeded();
-		return new VideoFrame(pixels, width, height, pts);
 	}
 
 	private void logStatsIfNeeded() {
@@ -255,6 +266,7 @@ public final class VideoDecoder implements AutoCloseable {
 			return;
 		}
 		closed = true;
+		timestamps.close();
 		try {
 			stdout.close();
 		} catch (IOException ignored) {

@@ -251,7 +251,7 @@ public final class SpeakerDataRegistry {
 		selectedByType.put(type, normalized.profileId());
 	}
 
-	public static synchronized void saveSettings() {
+	public static synchronized boolean saveSettings() {
 		ensureSettingsValid();
 		JsonObject root = new JsonObject();
 		JsonObject selected = new JsonObject();
@@ -291,8 +291,10 @@ public final class SpeakerDataRegistry {
 		try {
 			Files.createDirectories(rootDir());
 			Files.writeString(settingsFile(), GSON.toJson(root), StandardCharsets.UTF_8);
+			return true;
 		} catch (IOException e) {
 			CinemaLog.warn(CinemaLog.SPEAKER, "could not save settings: {}", e.getMessage());
+			return false;
 		}
 	}
 

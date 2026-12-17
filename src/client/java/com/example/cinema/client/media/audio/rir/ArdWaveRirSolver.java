@@ -2,8 +2,9 @@ package com.example.cinema.client.media.audio.rir;
 
 import com.example.cinema.CinemaLog;
 import com.example.cinema.client.media.audio.AcousticScale;
-import com.example.cinema.client.media.audio.acoustics.room.AcousticRoom;
 import com.example.cinema.client.media.audio.acoustics.scene.AcousticSpeaker;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneAnalysis;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneTruth;
 import com.example.cinema.client.media.audio.dsp.ArdCudaSolver;
 import net.minecraft.world.phys.Vec3;
 
@@ -67,7 +68,7 @@ public final class ArdWaveRirSolver implements WaveRirSolver {
 	/** Renders one RIR per scene speaker. Prepares the room only once. */
 	public List<SpatialRir> solveAll(RirRequest request) {
 		List<Vec3> sources = new ArrayList<>();
-		for (AcousticSpeaker speaker : request.scene().speakers()) {
+		for (AcousticSpeaker speaker : request.speakers()) {
 			sources.add(speaker.position());
 		}
 		return solveAll(request, sources);
@@ -110,7 +111,7 @@ public final class ArdWaveRirSolver implements WaveRirSolver {
 	}
 
 	private static Prepared prepare(RirRequest request) {
-		AcousticRoom room = request.scene().room();
+		AcousticSceneAnalysis room = request.analysis();
 		if (!room.valid()) {
 			throw new IllegalStateException("room is not valid");
 		}
@@ -208,7 +209,7 @@ public final class ArdWaveRirSolver implements WaveRirSolver {
 				}
 			}
 		}
-		Vec3 listener = request.scene().listener().eye().subtract(roomMin)
+		Vec3 listener = request.listener().eye().subtract(roomMin)
 			.scale(scale);
 		double[] psiR = new double[modes];
 		index = 0;

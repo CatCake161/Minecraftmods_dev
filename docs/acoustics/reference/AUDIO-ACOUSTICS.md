@@ -6,6 +6,13 @@
 > [../R4-HF-2026-12-03.md](../stages/R4-HF-2026-12-03.md)；R5 见
 > [../R5-ACOUSTIC-OVERHAUL.md](../R5-ACOUSTIC-OVERHAUL.md)。
 >
+> **当前状态补充（2026-12-16）**：带日期章节保留 A1–A3 历史记录。当前 `lateReverb` 与
+> `rayTracing` 默认开启（配置版本 9）；`MinecraftOpenAl` 由客户端线程 `refresh()` 通过
+> `OpenAlDeviceTracker` 发布不可变设备快照与 generation，音频线程按 `OpenAlDevicePlan`
+> 在设备或 SoundEngine 库变化时重建/回退设备。历史类名 `AcousticRoom`、`RoomDetector`、
+> `RoomFloodFill`、`ReflectionSurfaceMerger`、`RoomAcousticSnapshot` 已移除，当前实现见
+> `docs/design/ARCHITECTURE.md`。
+>
 > **分支策略（2026-11-04）**：声学模拟的全部原型与实验代码在 `acoustic-simulation` 分支开发；
 > `main` 只保留已稳定、已验收的接口与文档。未经游戏内听感验收的 EFX/早期反射/Spinorama
 > 实验代码不得直接合并回 `main`。
@@ -135,14 +142,14 @@
 - **声像平滑**：`AvReceiverPlayback` 仍以 20 Hz 更新 listener-relative source 位置；`CinemaAudioEngine` 以 30 ms 时间常数、约 200 Hz 在音频线程内分别插值半径和单位球方向（slerp）。快速转头时源点沿圆弧移动，180° 甩视角也不会穿过听者，避免 HRTF 位置跳变产生撕裂/zipper。
 - `AvReceiverPlayback` 根据接收器状态开/停本地解码器，按 `MAX_DRIFT_SECONDS` 做漂移校正；M3 起每个接收器持有独立 `CinemaAudioEngine`/OpenAL context，多个接收器可同时播放。
 - **M4 已接入物理布局**：`AvReceiverPlayback` 将已配对 `SpeakerBlockEntity` 的角色/位置/电平映射到 direct source；听者始终是玩家实际耳朵位置/朝向，已删除 Seat/皇帝位与声场校正。**缺少物理扬声器的声道不创建 direct source，不再 fallback 到虚拟 5.1**。声学层仍不能假设房间几何/材质数据。
-- 当前没有 EFX；A2 已接入单个 4096-tap 联合 FIR（on-axis/指向性 + ISO 9613-1 空气吸收 + 遮挡低通）、Java 距离/遮挡宽带增益；A2b 已接入一阶反射播放，A2c-R 已接入 4096-tap 全频带反射 FIR（材质/遮挡/空气）；A3 FDN 晚期混响已删除，默认关闭；当前 `lateReverb` 开关驱动 geometric late bus（动态 wet 点：物理扬声器 + 反射 ghost，上限 24；LFE 作为源声道参与，LFE 扬声器不作为输出点）。
+- 当前没有 EFX；A2 已接入单个 4096-tap 联合 FIR（on-axis/指向性 + ISO 9613-1 空气吸收 + 遮挡低通）、Java 距离/遮挡宽带增益；A2b 已接入一阶反射播放，A2c-R 已接入 4096-tap 全频带反射 FIR（材质/遮挡/空气）；A3 FDN 晚期混响已删除；当前配置版本 9 下 `lateReverb` 默认开启，驱动 geometric late bus（动态 wet 点：物理扬声器 + 反射 ghost，上限 24；LFE 作为源声道参与，LFE 扬声器不作为输出点）。
 
 ### 4.2 当前实现约束
 
 - `CinemaAudioEngine`：direct source 数按已连接物理扬声器动态分配（可为 0..64），在 Minecraft 的 OpenAL device 上创建自己的 context；48 kHz；M4 已按已配对扬声器更新位置/增益；`AL_NONE`（距离/空气吸收/遮挡由 Java 计算）；目前没有 EFX。
 - 该 context 目前用默认属性创建，没有请求 `ALC_MAX_AUXILIARY_SENDS`；EFX aux send 数量/默认值需要在 spike 中确认。
 - 音频线程优先用 `EXTThreadLocalContext.alcSetThreadContext` 设置/清空自己的 context，回退到 `alcMakeContextCurrent`；并复用 Minecraft 的函数指针。不要在音频线程调用 `alcMakeContextCurrent(NULL)`，否则会清掉 Minecraft 的全局/线程 context，导致 SoundEngine 报 `Allocate new source: Invalid operation`。
-- `MinecraftOpenAl`：复用 Minecraft 的 device；设备切换/资源重载尚未完整处理。
+- `MinecraftOpenAl`：客户端线程 `refresh()` 读取 Minecraft 当前 device/library 身份并更新 `OpenAlDeviceTracker`，发布不可变 `OpenAlDeviceSnapshot(device, generation)`（句柄或库身份变化时递增 generation）；音频线程只读快照，由 `OpenAlDevicePlan` 决定复用、回退设备或 generation 变化后的 OpenAL backend 重建。
 - `AvReceiverBlockEntity`：只有媒体、播放、音量(dBFS)/静音、视频目标；没有声学字段。
 - `SpeakerBlockEntity`：有 `role`、`levelDb`、`type`；`SpeakerBlock` 有 `FACING`；落地式为两格高，block entity 在下半格。M4 接收器→扬声器路由已接入。
 - `Seat` 方块已实现（`SeatBlock`/`SeatBlockEntity`/不可见 `SeatEntity`），可右键乘坐；**不提供皇帝位/听者参考，不参与声学**。
@@ -152,7 +159,7 @@
 - `CinemaPlayer` 的 A/V 时钟使用音频设备时钟/PTS；声学处理不得改变 chunk 的 `startPtsSeconds` 或引入不可控 lookahead。
 - **声学增益归属（A2 直达声已实现，L2a 多扬声器）**：当前 5.1 每声道一只扬声器时，直达声由 6 个 direct source 播放；L2a 起每个声道可以接多只扬声器，每只扬声器都有独立 direct source。OpenAL 距离模型为 `AL_NONE`，距离衰减由 Java 按平滑后的渲染半径 `1/max(r,1)` 计算；on-axis/指向性、空气吸收和遮挡低通合并进单个 4096-tap 直达 FIR；遮挡宽带衰减和整体 `overallGain` 进入 source gain。每个早期反射 tap 使用独立 OpenAL source，位置为镜像源；A2b 的距离也由 Java 按 `1/max(L,1)` 计算（与直达声同一规则），反射 4096-tap FIR 携带反射角指向性、空气、材质和遮挡低通（A2c-R；散射仍为 1；一阶反射全频带）。反射 tap 不混入 5.1 直达声道。
 - **反射 source 池（A2b 已实现，A3 扩展，L2a 动态化）**：当前 5.1 且每声道一只扬声器时，每接收器最多 **98** 个反射 source/buffer（每引擎 source 预算 **128**：6 direct + 98 reflection + 24 wet），独立于直达 source，也不参与 `setChannelLayout()` 的物理扬声器布局。**L2a 已实现多扬声器直达路由**：每只已连接扬声器各占一个 direct source，同一声道通过 `directSourceChannels[]` 映射多只 source；direct 增加时反射池按 `128 - direct - 24 wet`（并受 OpenAL source limit 限制）动态收缩，direct 减少时恢复。例如 12 只扬声器 → 12 direct + 92 reflection + 24 wet。**反射与 late bus 已按每只扬声器生成**：一阶 reflection tap key 包含 stable `sourceKey`，每只扬声器独立求解并保留 top 5，全局上限 64；late bus order-2/3/4 路径按每只扬声器求解，VBAP 使用全部物理扬声器 + 动态 ghost 点，不再只取每声道 anchor。A3 premium 路径占用反射池的一部分：一阶最多 64 + 最强 16 条二阶 + 8 条三阶；其余槽位当前空闲，保留给后续扩展。所有反射 source 与直达 source 同时启动、每块各喂一个 buffer（空闲槽喂静音），保持媒体时钟对齐；**262144-frame** 原始声道历史环提供几何反射延迟，每阶上限按房间对角线动态计算：`min((order + 1) · roomDiagonal / 343, historySafe)`，超出上限的路径直接丢弃。`historySafe = min((262144 - 2048) / 48000, 262144 / 48000) ≈ 5.419 s`；48 m 立方房间的 order-1/2/3/4 上限约为 485/727/970/1212 ms。延迟变化 150 ms 平滑，tap 出现/消失 30 ms 采样淡变，每个 per-tap 反射仍使用 4096-tap 全频带 FIR（on-axis/指向性 + 空气 + 材质 + 遮挡低通）。
-- **晚期反射 wet 动态点布局（A3 几何总线，默认关闭；2026-11-21）**：仅当 `lateReverb` 启用时，每接收器懒分配最多 **24** 个 mono wet source/buffer，与直达/反射 source 同时启动、每块各喂一个 buffer；禁用时停止并释放 source/buffer，`queueBlock` 跳过 late send 和 bus 处理。`LateReflectionBus` 的输入仍是 6 个 5.1 source channel，输出改为**动态 wet 点**：实际非 LFE 物理扬声器各一个点，加上 1/2/3/4 阶 late-bus tap 的到达方向聚类出的 ghost 点（每阶最多 6 个，总上限 24），以及每个 LFE 物理扬声器一个**专用 LFE 点**。`Vbap.Panner` 在非 LFE 物理+ghost 点集上求解，ghost 点保证活跃反射方向落在凸包内，避免退化为水平/最近/扩散。LFE 点不参与方向性 VBAP，只接收 `scatter:3` 聚合（按 `1/√N` 等功率分配），并在上传 wet source 前做约 120 Hz 二阶低通。ghost 方向约 250 ms 平滑、800 ms 保持；`scatter:` 聚合仍只投非 LFE 物理扬声器。源预算优先级为 direct → 一阶/premium → 物理 wet → ghost；典型 5.1 为 6 direct + 24 wet + 98 reflection，`lateReverb=false` 时为 6 direct + 116 reflection。wet source 的 `AL_GAIN` 承担 receiver master（衰减/静音对已排队 wet block 立即生效），不再有用户电平 trim，湿声电平完全由房间校准决定。详细参数见 [A3-WET-GHOST-LAYOUT.md](../../archive/A3-WET-GHOST-LAYOUT.md)。
+- **晚期反射 wet 动态点布局（A3 几何总线；历史默认关闭，当前配置版本 9 默认开启；2026-11-21）**：仅当 `lateReverb` 启用时，每接收器懒分配最多 **24** 个 mono wet source/buffer，与直达/反射 source 同时启动、每块各喂一个 buffer；禁用时停止并释放 source/buffer，`queueBlock` 跳过 late send 和 bus 处理。`LateReflectionBus` 的输入仍是 6 个 5.1 source channel，输出改为**动态 wet 点**：实际非 LFE 物理扬声器各一个点，加上 1/2/3/4 阶 late-bus tap 的到达方向聚类出的 ghost 点（每阶最多 6 个，总上限 24），以及每个 LFE 物理扬声器一个**专用 LFE 点**。`Vbap.Panner` 在非 LFE 物理+ghost 点集上求解，ghost 点保证活跃反射方向落在凸包内，避免退化为水平/最近/扩散。LFE 点不参与方向性 VBAP，只接收 `scatter:3` 聚合（按 `1/√N` 等功率分配），并在上传 wet source 前做约 120 Hz 二阶低通。ghost 方向约 250 ms 平滑、800 ms 保持；`scatter:` 聚合仍只投非 LFE 物理扬声器。源预算优先级为 direct → 一阶/premium → 物理 wet → ghost；典型 5.1 为 6 direct + 24 wet + 98 reflection，`lateReverb=false` 时为 6 direct + 116 reflection。wet source 的 `AL_GAIN` 承担 receiver master（衰减/静音对已排队 wet block 立即生效），不再有用户电平 trim，湿声电平完全由房间校准决定。详细参数见 [A3-WET-GHOST-LAYOUT.md](../../archive/A3-WET-GHOST-LAYOUT.md)。
 - **输出电平与限幅（2026-11-12）**：主音量 `-60..+18 dBFS`、扬声器 Level `-60..+12 dB`；所有 source 设置 `AL_MAX_GAIN = 64`，否则 OpenAL 默认 1.0 会钳掉正增益。`OutputLimiter` 在音频线程用 4 × 2048 frame 队列（≈171 ms 前瞻）统计 direct/reflection/wet 每个 source 的 block 峰值，按当前 master/channel/reflection/wet 增益求每声道最坏混合峰值 `Σ peak_i × gain_i`（三角不等式给出的硬上界），再取一个全局 `limiterGain` 乘到所有 `AL_GAIN`。**同一输出声道接多只扬声器时，该声道的预测峰值必须累加所有映射到该声道的 direct source，而不是只算一只。** ceiling **-0.3 dBFS**（Output 页可调 -6..0 dB，可 bypass）、**3 ms attack**、release 默认 400 ms（可调 0.05..2.0 s），下限 -60 dB。wet 正 trim 也直接由 `AL_GAIN` 承担，不再预乘到样本，避免 16-bit 路径在限幅前削波。它限制的是 OpenAL 最终混音前的数字信号，不是听者位置的 SPL；16-bit 上传路径仍会先把单 source 钳到 [-1,1]，限幅器无法恢复该级削波；HRTF/声像增益若总和大于 1，硬上界会偏乐观。接收器状态行/Signal 页显示 `Limiter -x.x dB`。
 
 ### 4.2.1 定位模型评审：相对源 vs 世界坐标源（暂不迁移）
@@ -233,7 +240,7 @@ FFmpeg 5.1 PCM（48 kHz, FL/FR/FC/LFE/BL/BR）
         ▼
 direct sources（仅已连接物理扬声器；缺少的声道不创建）
 + 最多 64 个活动反射 source（镜像源位置，独立于直达声）
-+ 启用时 +6 个晚期反射 source（每声道一个，随扬声器位置；默认关闭）
++ 启用时晚期反射 wet sources（动态物理扬声器 + ghost 点，最多 24；当前默认开启）
         │
         ▼
 OpenAL device / Minecraft 音频输出
@@ -662,9 +669,9 @@ f_s = 2000 * sqrt(RT60_mid / V_eff)
 - 若未来要商业化/闭源分发，必须：取得权利方许可、改用许可宽松的测量、或让用户本地导入数据（不随模组分发）。
 - 这不是法律意见；发布前需要确认每个 measurement 的 source/license，并在仓库加 `docs/THIRD-PARTY.md`/数据目录 LICENSE。
 
-#### 7.4.1 Spike 实现（本地 profile / 客户端 GUI）
+#### 7.4.1 Speaker Data 实现（本地 profile / 客户端 GUI）
 
-已落地的第一个 speaker data spike（只做数据/UI/求值，不改变播放）：
+已落地的 speaker data 方案（本地 profile、客户端 GUI、求值与直达声 FIR）：
 
 - **内置低音炮模式**：箱体 `sealed`/`ported` × 指向性 `omni`/`cardioid` 四种组合：`sub-sealed-omni`（默认）、`sub-sealed-cardioid`、`sub-ported-omni`、`sub-ported-cardioid`。旧 id `sub-omni`/`sub-cardioid` 自动迁移到 sealed 变体，`sub-reflex-*` 自动迁移到 ported 变体；JSON `enclosure` 仍接受 `bass-reflex`/`bass_reflex`/`reflex` 作为 `ported` 的旧别名。
   - 心形按 3D `0.5 * (1 + cos θ)` 计算，0° = 0 dB，90° ≈ -6 dB，180° 截断到 -90 dB。
@@ -789,9 +796,9 @@ for t in data:
 
 **当前实现：几何晚期总线（2026-11-12）**
 
-> **FDN 已删除。** 2026-11-08 的 64-line FDN 听感验收不通过（高频“沙沙”、低频不足、整体音色不平衡）；几何 `LateReflectionBus` 已经接管晚期场，因此 FDN DSP、RT60/pre-delay/DC 高通/阻尼、Hadamard 去相关和 `LateReverb*` 类已全部移除。默认仍为 `DEFAULT_LATE_REVERB=false`，配置版本 2 会把旧配置迁移为 false。晚期场现在只由几何路径生成；低频模态/SBIR 归 A5。
+> **FDN 已删除。** 2026-11-08 的 64-line FDN 听感验收不通过（高频“沙沙”、低频不足、整体音色不平衡）；几何 `LateReflectionBus` 已经接管晚期场，因此 FDN DSP、RT60/pre-delay/DC 高通/阻尼、Hadamard 去相关和 `LateReverb*` 类已全部移除。历史阶段曾默认关闭（`DEFAULT_LATE_REVERB=false`，配置版本 2 会把旧配置迁移为 false）；当前配置版本 9 默认开启（见文首补充）。晚期场现在只由几何路径生成；低频模态/SBIR 归 A5。
 
-**A3 重做：order-2/3/4 geometric late bus（2026-11-08 起）**：`ImageSourcePathSolver` / `ReflectionPathTap` 用现有 `MirrorPlaneDiscovery`、`ReflectionProbe.wallAt` 和分段遮挡递归生成高阶镜面路径。真实房间（`/cinema_acoustics paths`）：候选 planes 60–69/扬声器；2 阶 105 条，3 阶累计 418 条（visits 391k，全组约 34–42 ms），最大延迟 140 ms，最强 0.108；4/5 阶在 200k visit cap 下 truncated，暂不追。`LateReflectionBus`（6 声道、512 tap cap、每 tap delay/gain + 一阶低通；history 与延迟上限见 2026-11-09 房间感知预算）已接入 `CinemaAudioEngine`，复用 lazy wet source；`AvReceiverPlayback` 在 5 Hz 反射更新里发布 taps。`lateReverb` 开关驱动几何 bus；默认关闭；30 ms fade-in、seek/reset 后重新应用 taps。order-4 采用两阶段动态调度：动态稳态按 listener 移动 EMA 取 150–600 ms；phase fast 也使用可恢复 `ImageSourcePathSolver.Session`，每个 client tick 只跑 4 ms，按扬声器逐步完成 order-3；phase deep 同样每 tick 4 ms 完成 order-4（默认 visit cap 200k、path cap 512）。两阶段都不再按 200 ms 批量求解。移动 >0.15 m 中止。**premium per-tap**：一阶 24 + 最强 16 条二阶 + 8 条三阶走完整 4096-tap FIR；其余路径进 bus 并从 bus 剔除；反射池当时为 56，2026-11-21 起 128 source 预算下为 98（24 wet 点），bus maxTaps 512。低频模态仍走 A5。
+**A3 重做：order-2/3/4 geometric late bus（2026-11-08 起）**：`ImageSourcePathSolver` / `ReflectionPathTap` 用现有 `MirrorPlaneDiscovery`、`ReflectionProbe.wallAt` 和分段遮挡递归生成高阶镜面路径。真实房间（`/cinema_acoustics paths`）：候选 planes 60–69/扬声器；2 阶 105 条，3 阶累计 418 条（visits 391k，全组约 34–42 ms），最大延迟 140 ms，最强 0.108；4/5 阶在 200k visit cap 下 truncated，暂不追。`LateReflectionBus`（6 声道、512 tap cap、每 tap delay/gain + 一阶低通；history 与延迟上限见 2026-11-09 房间感知预算）已接入 `CinemaAudioEngine`，复用 lazy wet source；`AvReceiverPlayback` 在 5 Hz 反射更新里发布 taps。`lateReverb` 开关驱动几何 bus；历史阶段默认关闭（当前配置版本 9 默认开启）；30 ms fade-in、seek/reset 后重新应用 taps。order-4 采用两阶段动态调度：动态稳态按 listener 移动 EMA 取 150–600 ms；phase fast 也使用可恢复 `ImageSourcePathSolver.Session`，每个 client tick 只跑 4 ms，按扬声器逐步完成 order-3；phase deep 同样每 tick 4 ms 完成 order-4（默认 visit cap 200k、path cap 512）。两阶段都不再按 200 ms 批量求解。移动 >0.15 m 中止。**premium per-tap**：一阶 24 + 最强 16 条二阶 + 8 条三阶走完整 4096-tap FIR；其余路径进 bus 并从 bus 剔除；反射池当时为 56，2026-11-21 起 128 source 预算下为 98（24 wet 点），bus maxTaps 512。低频模态仍走 A5。
 
 **2026-11-09 修正与最终架构**：LFE 已接入全部几何路径（一阶/二阶/三阶/四阶）和 premium/lazy 分类；**2026-11-21 起 lazy wet 改为“物理扬声器 + 反射 ghost”动态点（上限 24），LFE 作为输入源声道参与，但不再单独输出到 LFE wet source**。LFE 不强制低通、不单独削弱。最终架构：
 

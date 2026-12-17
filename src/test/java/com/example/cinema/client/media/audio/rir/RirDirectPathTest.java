@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -108,6 +109,27 @@ class RirDirectPathTest {
 		RirDirectPath path = new RirDirectPath(SAMPLE_RATE, BLOCK, 0.01);
 		assertThrows(IllegalArgumentException.class,
 			() -> path.update(List.of(fir(new float[200]))));
+	}
+
+	@Test
+	void publishPreparesKernelBeforeAudioThreadProcesses() {
+		RirDirectPath path = new RirDirectPath(SAMPLE_RATE, BLOCK, 0.1);
+		MinimumPhaseFir first = fir(new float[]{1.0f, -0.5f});
+		assertTrue(path.publish(List.of(first)));
+		assertFalse(path.publish(List.of(first)));
+		assertEquals(1, path.channels());
+		assertEquals(2, path.preparedInfo().frames());
+		assertEquals(1, path.preparedInfo().partitions());
+		PartitionedConvolver convolver = path.currentConvolver();
+		assertNotSame(null, convolver);
+		assertSame(null, convolver.currentKernel());
+		float[][] input = new float[1][BLOCK];
+		float[][] output = new float[1][BLOCK];
+		input[0][0] = 1.0f;
+		path.process(input, BLOCK, output);
+		assertSame(convolver, path.currentConvolver());
+		assertEquals(1.0f, output[0][0], 1.0e-5f);
+		assertEquals(-0.5f, output[0][1], 1.0e-5f);
 	}
 
 	@Test

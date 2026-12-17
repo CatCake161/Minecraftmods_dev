@@ -28,8 +28,8 @@ import java.util.function.DoubleConsumer;
  *
  * <p>Settings are split into pages because the screen, acoustics, video decode
  * and diagnostic switches no longer fit in one two-column panel. Every change
- * saves immediately; sliders are debounced briefly and flushed when the screen
- * closes.
+ * saves immediately; sliders are debounced briefly and pending saves flush
+ * when the debounce expires, the screen closes, or the screen is removed.
  *
  * <p>Video controls here only affect client-side decoding and texture upload.
  * Output resolution, scaling, colour and frame-rate processing stay in the
@@ -103,7 +103,6 @@ public final class CinemaConfigScreen extends Screen {
 	private int draftVideoMaxHeightSdr;
 	private int draftVideoMaxHeightHdr;
 	private boolean draftHardwareDecode;
-	private boolean draftFfmpegShowInfo;
 	private boolean draftVideoGlFinish;
 	private String draftFfmpegPath;
 
@@ -149,7 +148,6 @@ public final class CinemaConfigScreen extends Screen {
 		draftVideoMaxHeightSdr = config.videoMaxHeightSdr();
 		draftVideoMaxHeightHdr = config.videoMaxHeightHdr();
 		draftHardwareDecode = config.hardwareDecode();
-		draftFfmpegShowInfo = config.ffmpegShowInfo();
 		draftVideoGlFinish = config.videoGlFinish();
 		draftFfmpegPath = config.ffmpegPath();
 	}
@@ -490,19 +488,6 @@ public final class CinemaConfigScreen extends Screen {
 			.bounds(contentLeft + contentWidth - 56, y, 56, ROW_HEIGHT).build());
 
 		y += ROW_SPACING;
-		Button showInfo = toggle(contentLeft, y, contentWidth,
-			"FFmpeg info logs", () -> draftFfmpegShowInfo,
-			value -> draftFfmpegShowInfo = value);
-		tooltip(showInfo, "Adds the FFmpeg showinfo filter and info-level stderr. "
-			+ "Useful for frame timing and pixel format diagnosis; slower.");
-		if (CinemaClientConfig.showInfoOverride()) {
-			showInfo.active = false;
-			showInfo.setMessage(Component.literal("FFmpeg info logs: JVM "
-				+ (Boolean.parseBoolean(System.getProperty(
-					CinemaClientConfig.VIDEO_SHOWINFO_PROPERTY)) ? "ON" : "OFF")));
-		}
-
-		y += ROW_SPACING;
 		Button glFinish = toggle(contentLeft, y, contentWidth,
 			"glFinish uploads", () -> draftVideoGlFinish,
 			value -> draftVideoGlFinish = value);
@@ -510,9 +495,7 @@ public final class CinemaConfigScreen extends Screen {
 			+ "driver-crash diagnosis; it costs a lot of frame time.");
 		if (CinemaClientConfig.glFinishOverride()) {
 			glFinish.active = false;
-			glFinish.setMessage(Component.literal("glFinish uploads: JVM "
-				+ (Boolean.parseBoolean(System.getProperty(
-					CinemaClientConfig.VIDEO_GL_FINISH_PROPERTY)) ? "ON" : "OFF")));
+			glFinish.setMessage(Component.literal("glFinish uploads: JVM ON"));
 		}
 
 		y += ROW_SPACING;
@@ -592,7 +575,6 @@ public final class CinemaConfigScreen extends Screen {
 		draftVideoMaxHeightSdr = CinemaClientConfig.DEFAULT_VIDEO_MAX_HEIGHT_SDR;
 		draftVideoMaxHeightHdr = CinemaClientConfig.DEFAULT_VIDEO_MAX_HEIGHT_HDR;
 		draftHardwareDecode = CinemaClientConfig.DEFAULT_HARDWARE_DECODE;
-		draftFfmpegShowInfo = CinemaClientConfig.DEFAULT_FFMPEG_SHOW_INFO;
 		draftVideoGlFinish = CinemaClientConfig.DEFAULT_VIDEO_GL_FINISH;
 		draftFfmpegPath = "";
 		saveNow();
@@ -624,6 +606,10 @@ public final class CinemaConfigScreen extends Screen {
 	private void scheduleSave() {
 		savePending = true;
 		saveAtMillis = System.currentTimeMillis() + SAVE_DEBOUNCE_MS;
+	}
+
+	static boolean shouldFlushPendingOnRemoved(boolean savePending) {
+		return savePending;
 	}
 
 	private void saveNow() {
@@ -662,7 +648,6 @@ public final class CinemaConfigScreen extends Screen {
 		config.setVideoMaxHeightSdr(draftVideoMaxHeightSdr);
 		config.setVideoMaxHeightHdr(draftVideoMaxHeightHdr);
 		config.setHardwareDecode(draftHardwareDecode);
-		config.setFfmpegShowInfo(draftFfmpegShowInfo);
 		config.setVideoGlFinish(draftVideoGlFinish);
 		config.setFfmpegPath(path);
 		config.save();
@@ -875,6 +860,14 @@ public final class CinemaConfigScreen extends Screen {
 		graphics.renderTooltip(font,
 			font.split(Component.literal(text), Math.max(80, contentWidth - 20)),
 			mouseX, mouseY);
+	}
+
+	@Override
+	public void removed() {
+		if (shouldFlushPendingOnRemoved(savePending)) {
+			saveNow();
+		}
+		super.removed();
 	}
 
 	@Override

@@ -124,6 +124,9 @@ public class ScreenBlockEntity extends BlockEntity {
 		while (!queue.isEmpty() && result.size() <= MAX_SCREEN_BLOCKS) {
 			BlockPos pos = queue.removeFirst();
 			for (Direction direction : Direction.values()) {
+				if (!isSamePlaneStep(facing, direction)) {
+					continue;
+				}
 				BlockPos next = pos.relative(direction);
 				if (result.contains(next) || !level.isLoaded(next)) {
 					continue;
@@ -137,6 +140,11 @@ public class ScreenBlockEntity extends BlockEntity {
 			}
 		}
 		return result;
+	}
+
+	/** Only neighbors inside the screen plane connect; the facing normal does not. */
+	static boolean isSamePlaneStep(Direction facing, Direction step) {
+		return step.getAxis() != facing.getAxis();
 	}
 
 	private void markUpdated() {

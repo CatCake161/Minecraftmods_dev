@@ -9,9 +9,14 @@ import com.google.gson.JsonParser;
 import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 
 /**
  * Client-local Cinema settings saved to {@code config/cinema.json}.
@@ -29,7 +34,6 @@ public final class CinemaClientConfig {
 	public static final String FFMPEG_PATH_PROPERTY = "cinema.ffmpeg.path";
 	public static final String VIDEO_MAX_HEIGHT_PROPERTY = "cinema.video.maxHeight";
 	public static final String VIDEO_GL_FINISH_PROPERTY = "cinema.video.glFinish";
-	public static final String VIDEO_SHOWINFO_PROPERTY = "cinema.video.showinfo";
 	public static final String FFMPEG_HWACCEL_PROPERTY = "cinema.ffmpeg.hwaccel";
 	/** Legacy launch seed for {@link #rayTracingEnabled()}; see {@link #load()}. */
 	public static final String CUDA_RT_PROPERTY = "cinema.audio.cudaRT";
@@ -162,13 +166,15 @@ public final class CinemaClientConfig {
 	public static final int DEFAULT_VIDEO_MAX_HEIGHT_SDR = 1080;
 	public static final int DEFAULT_VIDEO_MAX_HEIGHT_HDR = 720;
 	public static final boolean DEFAULT_HARDWARE_DECODE = true;
-	public static final boolean DEFAULT_FFMPEG_SHOW_INFO = false;
 	public static final boolean DEFAULT_VIDEO_GL_FINISH = false;
 	public static final int MAX_FFMPEG_PATH_LENGTH = 260;
 
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 	private static final int CONFIG_VERSION = 9;
-	private static final CinemaClientConfig INSTANCE = load();
+	private static final class Holder {
+		private static final CinemaClientConfig INSTANCE = load();
+	}
+
 	private static final Integer SCREEN_MAX_SIZE_OVERRIDE = readScreenMaxSizeOverride();
 
 	private int screenMaxSize = DEFAULT_SCREEN_MAX_SIZE;
@@ -203,7 +209,6 @@ public final class CinemaClientConfig {
 	private int videoMaxHeightSdr = DEFAULT_VIDEO_MAX_HEIGHT_SDR;
 	private int videoMaxHeightHdr = DEFAULT_VIDEO_MAX_HEIGHT_HDR;
 	private boolean hardwareDecode = DEFAULT_HARDWARE_DECODE;
-	private boolean ffmpegShowInfo = DEFAULT_FFMPEG_SHOW_INFO;
 	private boolean videoGlFinish = DEFAULT_VIDEO_GL_FINISH;
 	private String ffmpegPath = "";
 
@@ -211,7 +216,7 @@ public final class CinemaClientConfig {
 	}
 
 	public static CinemaClientConfig get() {
-		return INSTANCE;
+		return Holder.INSTANCE;
 	}
 
 	public static Path configFile() {
@@ -278,7 +283,7 @@ public final class CinemaClientConfig {
 
 	public void setAirTemperatureC(double value) {
 		airTemperatureC = clamp(value, MIN_AIR_TEMPERATURE_C,
-			MAX_AIR_TEMPERATURE_C);
+			MAX_AIR_TEMPERATURE_C, DEFAULT_AIR_TEMPERATURE_C);
 	}
 
 	public double airHumidityPercent() {
@@ -287,7 +292,7 @@ public final class CinemaClientConfig {
 
 	public void setAirHumidityPercent(double value) {
 		airHumidityPercent = clamp(value, MIN_AIR_HUMIDITY_PERCENT,
-			MAX_AIR_HUMIDITY_PERCENT);
+			MAX_AIR_HUMIDITY_PERCENT, DEFAULT_AIR_HUMIDITY_PERCENT);
 	}
 
 	public boolean lateReverb() {
@@ -362,7 +367,7 @@ public final class CinemaClientConfig {
 
 	public void setDiffractionGainDb(double value) {
 		diffractionGainDb = clamp(value, MIN_DIFFRACTION_GAIN_DB,
-			MAX_DIFFRACTION_GAIN_DB);
+			MAX_DIFFRACTION_GAIN_DB, DEFAULT_DIFFRACTION_GAIN_DB);
 	}
 
 	public int reflectionUpdateMillis() {
@@ -381,7 +386,8 @@ public final class CinemaClientConfig {
 	public void setReflectionMoveThresholdMeters(double value) {
 		reflectionMoveThresholdMeters = clamp(value,
 			MIN_REFLECTION_MOVE_THRESHOLD_METERS,
-			MAX_REFLECTION_MOVE_THRESHOLD_METERS);
+			MAX_REFLECTION_MOVE_THRESHOLD_METERS,
+			DEFAULT_REFLECTION_MOVE_THRESHOLD_METERS);
 	}
 
 	public int lateReflectionUpdateMillis() {
@@ -400,7 +406,8 @@ public final class CinemaClientConfig {
 	public void setLatePathMoveThresholdMeters(double value) {
 		latePathMoveThresholdMeters = clamp(value,
 			MIN_LATE_PATH_MOVE_THRESHOLD_METERS,
-			MAX_LATE_PATH_MOVE_THRESHOLD_METERS);
+			MAX_LATE_PATH_MOVE_THRESHOLD_METERS,
+			DEFAULT_LATE_PATH_MOVE_THRESHOLD_METERS);
 	}
 
 	public int latePathStepBudgetMillis() {
@@ -444,7 +451,7 @@ public final class CinemaClientConfig {
 
 	public void setLimiterCeilingDb(double value) {
 		limiterCeilingDb = clamp(value, MIN_LIMITER_CEILING_DB,
-			MAX_LIMITER_CEILING_DB);
+			MAX_LIMITER_CEILING_DB, DEFAULT_LIMITER_CEILING_DB);
 	}
 
 	public double limiterReleaseSeconds() {
@@ -453,7 +460,7 @@ public final class CinemaClientConfig {
 
 	public void setLimiterReleaseSeconds(double value) {
 		limiterReleaseSeconds = clamp(value, MIN_LIMITER_RELEASE_SECONDS,
-			MAX_LIMITER_RELEASE_SECONDS);
+			MAX_LIMITER_RELEASE_SECONDS, DEFAULT_LIMITER_RELEASE_SECONDS);
 	}
 
 	public int videoMaxHeightSdr() {
@@ -480,14 +487,6 @@ public final class CinemaClientConfig {
 		hardwareDecode = value;
 	}
 
-	public boolean ffmpegShowInfo() {
-		return ffmpegShowInfo;
-	}
-
-	public void setFfmpegShowInfo(boolean value) {
-		ffmpegShowInfo = value;
-	}
-
 	public boolean videoGlFinish() {
 		return videoGlFinish;
 	}
@@ -509,6 +508,10 @@ public final class CinemaClientConfig {
 	}
 
 	public synchronized void save() {
+		saveTo(configFile());
+	}
+
+	boolean saveTo(Path file) {
 		JsonObject root = new JsonObject();
 		root.addProperty("configVersion", CONFIG_VERSION);
 		root.addProperty("screenMaxSize", screenMaxSize);
@@ -543,49 +546,62 @@ public final class CinemaClientConfig {
 		root.addProperty("videoMaxHeightSdr", videoMaxHeightSdr);
 		root.addProperty("videoMaxHeightHdr", videoMaxHeightHdr);
 		root.addProperty("hardwareDecode", hardwareDecode);
-		root.addProperty("ffmpegShowInfo", ffmpegShowInfo);
 		root.addProperty("videoGlFinish", videoGlFinish);
 		root.addProperty("ffmpegPath", ffmpegPath);
-		Path file = configFile();
 		try {
-			Files.createDirectories(file.getParent());
-			Files.writeString(file, GSON.toJson(root) + System.lineSeparator(),
-				StandardCharsets.UTF_8);
-			CinemaLog.info(CinemaLog.CONFIG, "saved {} (screenMaxSize={}, "
-					+ "pauseGameInDeviceGuis={}, emptyHandOpensDeviceGuis={}, "
-					+ "spikeModifiesWorld={}, metersPerBlock={}, airAbsorption={}, "
-					+ "airTemperatureC={}, airHumidityPercent={}, lateReverb={}, "
-					+ "scatteringEnabled={}, rayTracingEnabled={}, rayTraceRays={}, "
-					+ "rayTraceBounces={}, rayTraceAccumulation={}, "
-					+ "lateMaterialEq={}, "
-					+ "reflectionUpdateMillis={}, "
-					+ "reflectionMoveThresholdMeters={}, "
-					+ "lateReflectionUpdateMillis={}, "
-					+ "latePathMoveThresholdMeters={}, latePathStepBudgetMillis={}, "
-					+ "latePathMinStableMillis={}, latePathMaxStableMillis={}, "
-					+ "limiterEnabled={}, limiterCeilingDb={}, "
-					+ "limiterReleaseSeconds={}, "
-					+ "videoMaxHeightSdr={}, videoMaxHeightHdr={}, hardwareDecode={}, "
-					+ "ffmpegShowInfo={}, videoGlFinish={}, ffmpegPath={})",
-				file, screenMaxSize, pauseGameInDeviceGuis,
-				emptyHandOpensDeviceGuis, spikeModifiesWorld, metersPerBlock,
-				airAbsorption, airTemperatureC, airHumidityPercent, lateReverb,
-				scatteringEnabled, rayTracingEnabled, rayTraceRays,
-				rayTraceBounces, rayTraceAccumulation,
-				lateMaterialEq,
-				reflectionUpdateMillis,
-				reflectionMoveThresholdMeters, lateReflectionUpdateMillis,
-				latePathMoveThresholdMeters, latePathStepBudgetMillis,
-				latePathMinStableMillis, latePathMaxStableMillis,
-				limiterEnabled, limiterCeilingDb, limiterReleaseSeconds,
-				videoMaxHeightSdr,
-				videoMaxHeightHdr, hardwareDecode, ffmpegShowInfo,
-				videoGlFinish, ffmpegPath);
+			writeAtomically(file,
+				GSON.toJson(root) + System.lineSeparator());
+			CinemaLog.info(CinemaLog.CONFIG,
+				"saved {} (version={}, screenMaxSize={}, lateReverb={}, "
+					+ "rayTracingEnabled={}, ffmpegPath={})",
+				file, CONFIG_VERSION, screenMaxSize, lateReverb,
+				rayTracingEnabled, ffmpegPath);
+			return true;
 		} catch (IOException e) {
-			CinemaLog.warn(CinemaLog.CONFIG, "could not save {}: {}", file, e.getMessage());
+			CinemaLog.warn(CinemaLog.CONFIG, "could not save {}: {}",
+				file, e.getMessage());
+			return false;
 		}
 	}
 
+	/**
+	 * Writes the complete file to a sibling temporary file, forces it to disk
+	 * and replaces the target with an atomic move (with a safe fallback when
+	 * the filesystem does not support atomic moves).
+	 */
+	static void writeAtomically(Path file, String content) throws IOException {
+		Path target = file.toAbsolutePath();
+		Path parent = target.getParent();
+		if (parent != null) {
+			Files.createDirectories(parent);
+		}
+		Path temp = Files.createTempFile(parent,
+			target.getFileName().toString(), ".tmp");
+		boolean moved = false;
+		try {
+			byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+			try (FileChannel channel = FileChannel.open(temp,
+				StandardOpenOption.WRITE,
+				StandardOpenOption.TRUNCATE_EXISTING)) {
+				ByteBuffer buffer = ByteBuffer.wrap(bytes);
+				while (buffer.hasRemaining()) {
+					channel.write(buffer);
+				}
+				channel.force(true);
+			}
+			try {
+				Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE,
+					StandardCopyOption.REPLACE_EXISTING);
+			} catch (AtomicMoveNotSupportedException e) {
+				Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+			}
+			moved = true;
+		} finally {
+			if (!moved) {
+				Files.deleteIfExists(temp);
+			}
+		}
+	}
 	public static int clampScreenMaxSize(int value) {
 		return Math.max(MIN_SCREEN_MAX_SIZE, Math.min(MAX_SCREEN_MAX_SIZE, value));
 	}
@@ -633,250 +649,240 @@ public final class CinemaClientConfig {
 		return value == null || value.isBlank() ? null : value;
 	}
 
-	public static boolean showInfoOverride() {
-		return System.getProperty(VIDEO_SHOWINFO_PROPERTY) != null;
-	}
-
 	public static boolean glFinishOverride() {
-		return System.getProperty(VIDEO_GL_FINISH_PROPERTY) != null;
+		return Boolean.parseBoolean(
+			System.getProperty(VIDEO_GL_FINISH_PROPERTY));
 	}
 
 	private static int clamp(int value, int min, int max) {
 		return Math.max(min, Math.min(max, value));
 	}
 
-	private static double clamp(double value, double min, double max) {
+	private static double clamp(double value, double min, double max,
+								double fallback) {
 		if (!Double.isFinite(value)) {
-			return min;
+			return fallback;
 		}
 		return Math.max(min, Math.min(max, value));
 	}
 
-	private static CinemaClientConfig load() {
-		CinemaClientConfig config = new CinemaClientConfig();
-		// run-test.ps1 -CudaRT compatibility: the launch property seeds a
-		// fresh or pre-RT config. A saved rayTracingEnabled value wins below,
-		// so cinema.json stays authoritative once the key exists.
+	private static void applyLaunchSeeds(CinemaClientConfig config) {
 		if (Boolean.getBoolean(CUDA_RT_PROPERTY)) {
 			config.rayTracingEnabled = true;
 		}
-		// The acoustic layer has a static 1.00 default so pure unit tests do
-		// not need FabricLoader. Publish the configured scale here.
-		AcousticScale.setMetersPerBlock(config.metersPerBlock);
-		Path file = configFile();
+		if (Boolean.getBoolean("cinema.audio.diffraction")) {
+			config.diffractionEnabled = true;
+		}
+	}
+
+	private static CinemaClientConfig load() {
+		return loadFrom(configFile());
+	}
+
+	/**
+	 * Transactional load: parses into a fresh candidate, validates/migrates it,
+	 * and only then publishes it. Any parse/type failure returns a clean default
+	 * config instead of a half-mutated mixture.
+	 */
+	static CinemaClientConfig loadFrom(Path file) {
+		CinemaClientConfig base = new CinemaClientConfig();
+		applyLaunchSeeds(base);
 		if (!Files.isRegularFile(file)) {
-			return config;
+			AcousticScale.setMetersPerBlock(base.metersPerBlock);
+			return base;
 		}
 		try {
-			JsonObject root = JsonParser.parseString(Files.readString(file, StandardCharsets.UTF_8))
-				.getAsJsonObject();
+			JsonObject root = JsonParser.parseString(Files.readString(file,
+				StandardCharsets.UTF_8)).getAsJsonObject();
 			int version = root.has("configVersion")
 				? root.get("configVersion").getAsInt() : 1;
-			if (root.has("screenMaxSize")) {
-				config.screenMaxSize = clampScreenMaxSize(root.get("screenMaxSize").getAsInt());
-			}
-			if (root.has("pauseGameInDeviceGuis")) {
-				config.pauseGameInDeviceGuis = root.get("pauseGameInDeviceGuis").getAsBoolean();
-			}
-			if (root.has("emptyHandOpensDeviceGuis")) {
-				config.emptyHandOpensDeviceGuis =
-					root.get("emptyHandOpensDeviceGuis").getAsBoolean();
-			}
-			if (root.has("spikeModifiesWorld")) {
-				config.spikeModifiesWorld = root.get("spikeModifiesWorld").getAsBoolean();
-			}
-			if (root.has("metersPerBlock")) {
-				config.setMetersPerBlock(root.get("metersPerBlock").getAsDouble());
-			}
-			if (root.has("airAbsorption")) {
-				config.airAbsorption = root.get("airAbsorption").getAsBoolean();
-			}
-			if (root.has("airTemperatureC")) {
-				config.airTemperatureC = clamp(
-					root.get("airTemperatureC").getAsDouble(),
-					MIN_AIR_TEMPERATURE_C, MAX_AIR_TEMPERATURE_C);
-			}
-			if (root.has("airHumidityPercent")) {
-				config.airHumidityPercent = clamp(
-					root.get("airHumidityPercent").getAsDouble(),
-					MIN_AIR_HUMIDITY_PERCENT, MAX_AIR_HUMIDITY_PERCENT);
-			}
-			if (version < 2) {
-				// The former FDN late reverb failed listening acceptance.
-				// Existing configs are migrated to the new default once; the
-				// Mod Menu toggle can still enable the geometric late bus.
-				config.lateReverb = false;
-			} else if (root.has("lateReverb")) {
-				config.lateReverb = root.get("lateReverb").getAsBoolean();
-			}
-			if (root.has("scatteringEnabled")) {
-				config.scatteringEnabled =
-					root.get("scatteringEnabled").getAsBoolean();
-			}
-			if (root.has("rayTracingEnabled")) {
-				config.rayTracingEnabled =
-					root.get("rayTracingEnabled").getAsBoolean();
-				if (!config.rayTracingEnabled
-					&& Boolean.getBoolean(CUDA_RT_PROPERTY)) {
-					CinemaLog.info(CinemaLog.CONFIG, "{} is only the initial "
-						+ "value; saved rayTracingEnabled=false wins",
-						CUDA_RT_PROPERTY);
-				}
-			}
-			if (root.has("rayTraceRays")) {
-				config.setRayTraceRays(root.get("rayTraceRays").getAsInt());
-			}
-			if (root.has("rayTraceBounces")) {
-				config.setRayTraceBounces(
-					root.get("rayTraceBounces").getAsInt());
-			}
-			if (root.has("rayTraceAccumulation")) {
-				config.setRayTraceAccumulation(
-					root.get("rayTraceAccumulation").getAsInt());
-			}
-			if (root.has("diffractionEnabled")) {
-				config.diffractionEnabled =
-					root.get("diffractionEnabled").getAsBoolean();
-			} else if (Boolean.getBoolean("cinema.audio.diffraction")) {
-				config.diffractionEnabled = true;
-			}
-			if (root.has("diffractionGainDb")) {
-				config.setDiffractionGainDb(
-					root.get("diffractionGainDb").getAsDouble());
-			} else {
-				try {
-					config.setDiffractionGainDb(Double.parseDouble(
-						System.getProperty("cinema.audio.diffractionGainDb",
-							"0")));
-				} catch (NumberFormatException ignored) {
-					config.diffractionGainDb = DEFAULT_DIFFRACTION_GAIN_DB;
-				}
-			}
-			if (root.has("lateMaterialEq")) {
-				config.lateMaterialEq =
-					root.get("lateMaterialEq").getAsBoolean();
-			}
-			if (root.has("lateGainDb")) {
-				CinemaLog.info(CinemaLog.CONFIG, "legacy lateGainDb is ignored; "
-					+ "late level is computed from the room");
-			}
-			if (root.has("lateFloorDb")) {
-				CinemaLog.info(CinemaLog.CONFIG, "legacy lateFloorDb is ignored; "
-					+ "late taps are no longer gated by a relative dB floor");
-			}
-			if (root.has("reflectionUpdateMillis")) {
-				config.setReflectionUpdateMillis(
-					root.get("reflectionUpdateMillis").getAsInt());
-			}
-			if (root.has("reflectionMoveThresholdMeters")) {
-				config.setReflectionMoveThresholdMeters(
-					root.get("reflectionMoveThresholdMeters").getAsDouble());
-			}
-			if (root.has("lateReflectionUpdateMillis")) {
-				config.setLateReflectionUpdateMillis(
-					root.get("lateReflectionUpdateMillis").getAsInt());
-			}
-			if (root.has("latePathMoveThresholdMeters")) {
-				config.setLatePathMoveThresholdMeters(
-					root.get("latePathMoveThresholdMeters").getAsDouble());
-			}
-			if (root.has("latePathStepBudgetMillis")) {
-				config.setLatePathStepBudgetMillis(
-					root.get("latePathStepBudgetMillis").getAsInt());
-			}
-			if (root.has("latePathMinStableMillis")) {
-				config.setLatePathMinStableMillis(
-					root.get("latePathMinStableMillis").getAsInt());
-			}
-			if (root.has("latePathMaxStableMillis")) {
-				config.setLatePathMaxStableMillis(
-					root.get("latePathMaxStableMillis").getAsInt());
-			}
-			if (root.has("limiterEnabled")) {
-				config.limiterEnabled = root.get("limiterEnabled").getAsBoolean();
-			}
-			if (root.has("limiterCeilingDb")) {
-				config.setLimiterCeilingDb(
-					root.get("limiterCeilingDb").getAsDouble());
-			}
-			if (root.has("limiterReleaseSeconds")) {
-				config.setLimiterReleaseSeconds(
-					root.get("limiterReleaseSeconds").getAsDouble());
-			}
-			if (root.has("videoMaxHeightSdr")) {
-				config.videoMaxHeightSdr = snapVideoMaxHeight(
-					root.get("videoMaxHeightSdr").getAsInt());
-			}
-			if (root.has("videoMaxHeightHdr")) {
-				config.videoMaxHeightHdr = snapVideoMaxHeight(
-					root.get("videoMaxHeightHdr").getAsInt());
-			}
-			if (root.has("hardwareDecode")) {
-				config.hardwareDecode = root.get("hardwareDecode").getAsBoolean();
-			}
-			if (root.has("ffmpegShowInfo")) {
-				config.ffmpegShowInfo = root.get("ffmpegShowInfo").getAsBoolean();
-			}
-			if (root.has("videoGlFinish")) {
-				config.videoGlFinish = root.get("videoGlFinish").getAsBoolean();
-			}
-			if (root.has("ffmpegPath")) {
-				config.setFfmpegPath(root.get("ffmpegPath").getAsString());
-			}
-			if (version < 8 && !config.rayTracingEnabled) {
-				// v7 shipped rayTracingEnabled with a false default; treat that as
-				// "not chosen yet" and switch to the new default once. A user who
-				// turns it off later stays off (version is already 8).
-				config.rayTracingEnabled = true;
-			}
+			CinemaClientConfig candidate = new CinemaClientConfig();
+			applyLaunchSeeds(candidate);
+			applyRoot(candidate, root, version);
+			AcousticScale.setMetersPerBlock(candidate.metersPerBlock);
 			if (version < 2) {
 				CinemaLog.info(CinemaLog.CONFIG, "migrated to version {}; "
 					+ "late reflections default is off", CONFIG_VERSION);
 			} else if (version < CONFIG_VERSION) {
 				CinemaLog.info(CinemaLog.CONFIG, "migrated to version {}; "
-					+ "new video, diagnostic, world-scale, scattering, ray-tracing and late-material settings use defaults",
+					+ "new video, diagnostic, world-scale, scattering, "
+					+ "ray-tracing and late-material settings use defaults",
 					CONFIG_VERSION);
 			}
-			CinemaLog.info(CinemaLog.CONFIG, "loaded {} (screenMaxSize={}, "
-					+ "pauseGameInDeviceGuis={}, emptyHandOpensDeviceGuis={}, "
-					+ "spikeModifiesWorld={}, metersPerBlock={}, airAbsorption={}, "
-					+ "airTemperatureC={}, airHumidityPercent={}, lateReverb={}, "
-					+ "scatteringEnabled={}, rayTracingEnabled={}, rayTraceRays={}, "
-					+ "rayTraceBounces={}, rayTraceAccumulation={}, "
-					+ "lateMaterialEq={}, "
-					+ "reflectionUpdateMillis={}, "
-					+ "reflectionMoveThresholdMeters={}, "
-					+ "lateReflectionUpdateMillis={}, "
-					+ "latePathMoveThresholdMeters={}, latePathStepBudgetMillis={}, "
-					+ "latePathMinStableMillis={}, latePathMaxStableMillis={}, "
-					+ "limiterEnabled={}, limiterCeilingDb={}, "
-					+ "limiterReleaseSeconds={}, "
-					+ "videoMaxHeightSdr={}, videoMaxHeightHdr={}, hardwareDecode={}, "
-					+ "ffmpegShowInfo={}, videoGlFinish={}, ffmpegPath={})",
-				file, config.screenMaxSize, config.pauseGameInDeviceGuis,
-				config.emptyHandOpensDeviceGuis, config.spikeModifiesWorld,
-				config.metersPerBlock, config.airAbsorption,
-				config.airTemperatureC,
-				config.airHumidityPercent, config.lateReverb,
-				config.scatteringEnabled, config.rayTracingEnabled,
-				config.rayTraceRays, config.rayTraceBounces,
-				config.rayTraceAccumulation, config.lateMaterialEq,
-				config.reflectionUpdateMillis,
-				config.reflectionMoveThresholdMeters,
-				config.lateReflectionUpdateMillis,
-				config.latePathMoveThresholdMeters,
-				config.latePathStepBudgetMillis, config.latePathMinStableMillis,
-				config.latePathMaxStableMillis, config.limiterEnabled,
-				config.limiterCeilingDb,
-				config.limiterReleaseSeconds, config.videoMaxHeightSdr,
-				config.videoMaxHeightHdr, config.hardwareDecode,
-				config.ffmpegShowInfo, config.videoGlFinish, config.ffmpegPath);
+			CinemaLog.info(CinemaLog.CONFIG, "loaded {} (version={}, "
+					+ "screenMaxSize={}, lateReverb={}, rayTracingEnabled={}, "
+					+ "ffmpegPath={})",
+				file, version, candidate.screenMaxSize, candidate.lateReverb,
+				candidate.rayTracingEnabled, candidate.ffmpegPath);
+			if (version < CONFIG_VERSION) {
+				candidate.saveTo(file);
+			}
+			return candidate;
 		} catch (Exception e) {
-			CinemaLog.warn(CinemaLog.CONFIG, "could not read {}: {}", file, e.getMessage());
+			CinemaClientConfig fallback = new CinemaClientConfig();
+			applyLaunchSeeds(fallback);
+			AcousticScale.setMetersPerBlock(fallback.metersPerBlock);
+			CinemaLog.warn(CinemaLog.CONFIG, "could not read {}: {}; using defaults",
+				file, e.getMessage());
+			return fallback;
 		}
-		return config;
 	}
 
+	private static void applyRoot(CinemaClientConfig config, JsonObject root,
+								  int version) {
+		if (root.has("screenMaxSize")) {
+			config.screenMaxSize = clampScreenMaxSize(
+				root.get("screenMaxSize").getAsInt());
+		}
+		if (root.has("pauseGameInDeviceGuis")) {
+			config.pauseGameInDeviceGuis =
+				root.get("pauseGameInDeviceGuis").getAsBoolean();
+		}
+		if (root.has("emptyHandOpensDeviceGuis")) {
+			config.emptyHandOpensDeviceGuis =
+				root.get("emptyHandOpensDeviceGuis").getAsBoolean();
+		}
+		if (root.has("spikeModifiesWorld")) {
+			config.spikeModifiesWorld =
+				root.get("spikeModifiesWorld").getAsBoolean();
+		}
+		if (root.has("metersPerBlock")) {
+			config.metersPerBlock = clampMetersPerBlock(
+				root.get("metersPerBlock").getAsDouble());
+		}
+		if (root.has("airAbsorption")) {
+			config.airAbsorption = root.get("airAbsorption").getAsBoolean();
+		}
+		if (root.has("airTemperatureC")) {
+			config.setAirTemperatureC(
+				root.get("airTemperatureC").getAsDouble());
+		}
+		if (root.has("airHumidityPercent")) {
+			config.setAirHumidityPercent(
+				root.get("airHumidityPercent").getAsDouble());
+		}
+		if (version < 2) {
+			// The former FDN late reverb failed listening acceptance.
+			// Existing configs are migrated to the new default once; the
+			// Mod Menu toggle can still enable the geometric late bus.
+			config.lateReverb = false;
+		} else if (root.has("lateReverb")) {
+			config.lateReverb = root.get("lateReverb").getAsBoolean();
+		}
+		if (root.has("scatteringEnabled")) {
+			config.scatteringEnabled =
+				root.get("scatteringEnabled").getAsBoolean();
+		}
+		if (root.has("rayTracingEnabled")) {
+			config.rayTracingEnabled =
+				root.get("rayTracingEnabled").getAsBoolean();
+			if (!config.rayTracingEnabled
+				&& Boolean.getBoolean(CUDA_RT_PROPERTY)) {
+				CinemaLog.info(CinemaLog.CONFIG, "{} is only the initial "
+					+ "value; saved rayTracingEnabled=false wins",
+					CUDA_RT_PROPERTY);
+			}
+		}
+		if (root.has("rayTraceRays")) {
+			config.setRayTraceRays(root.get("rayTraceRays").getAsInt());
+		}
+		if (root.has("rayTraceBounces")) {
+			config.setRayTraceBounces(
+				root.get("rayTraceBounces").getAsInt());
+		}
+		if (root.has("rayTraceAccumulation")) {
+			config.setRayTraceAccumulation(
+				root.get("rayTraceAccumulation").getAsInt());
+		}
+		if (root.has("diffractionEnabled")) {
+			config.diffractionEnabled =
+				root.get("diffractionEnabled").getAsBoolean();
+		}
+		if (root.has("diffractionGainDb")) {
+			config.setDiffractionGainDb(
+				root.get("diffractionGainDb").getAsDouble());
+		} else {
+			try {
+				config.setDiffractionGainDb(Double.parseDouble(
+					System.getProperty("cinema.audio.diffractionGainDb", "0")));
+			} catch (NumberFormatException ignored) {
+				config.diffractionGainDb = DEFAULT_DIFFRACTION_GAIN_DB;
+			}
+		}
+		if (root.has("lateMaterialEq")) {
+			config.lateMaterialEq = root.get("lateMaterialEq").getAsBoolean();
+		}
+		if (root.has("lateGainDb")) {
+			CinemaLog.info(CinemaLog.CONFIG, "legacy lateGainDb is ignored; "
+				+ "late level is computed from the room");
+		}
+		if (root.has("lateFloorDb")) {
+			CinemaLog.info(CinemaLog.CONFIG, "legacy lateFloorDb is ignored; "
+				+ "late taps are no longer gated by a relative dB floor");
+		}
+		if (root.has("reflectionUpdateMillis")) {
+			config.setReflectionUpdateMillis(
+				root.get("reflectionUpdateMillis").getAsInt());
+		}
+		if (root.has("reflectionMoveThresholdMeters")) {
+			config.setReflectionMoveThresholdMeters(
+				root.get("reflectionMoveThresholdMeters").getAsDouble());
+		}
+		if (root.has("lateReflectionUpdateMillis")) {
+			config.setLateReflectionUpdateMillis(
+				root.get("lateReflectionUpdateMillis").getAsInt());
+		}
+		if (root.has("latePathMoveThresholdMeters")) {
+			config.setLatePathMoveThresholdMeters(
+				root.get("latePathMoveThresholdMeters").getAsDouble());
+		}
+		if (root.has("latePathStepBudgetMillis")) {
+			config.setLatePathStepBudgetMillis(
+				root.get("latePathStepBudgetMillis").getAsInt());
+		}
+		if (root.has("latePathMinStableMillis")) {
+			config.setLatePathMinStableMillis(
+				root.get("latePathMinStableMillis").getAsInt());
+		}
+		if (root.has("latePathMaxStableMillis")) {
+			config.setLatePathMaxStableMillis(
+				root.get("latePathMaxStableMillis").getAsInt());
+		}
+		if (root.has("limiterEnabled")) {
+			config.limiterEnabled = root.get("limiterEnabled").getAsBoolean();
+		}
+		if (root.has("limiterCeilingDb")) {
+			config.setLimiterCeilingDb(
+				root.get("limiterCeilingDb").getAsDouble());
+		}
+		if (root.has("limiterReleaseSeconds")) {
+			config.setLimiterReleaseSeconds(
+				root.get("limiterReleaseSeconds").getAsDouble());
+		}
+		if (root.has("videoMaxHeightSdr")) {
+			config.videoMaxHeightSdr = snapVideoMaxHeight(
+				root.get("videoMaxHeightSdr").getAsInt());
+		}
+		if (root.has("videoMaxHeightHdr")) {
+			config.videoMaxHeightHdr = snapVideoMaxHeight(
+				root.get("videoMaxHeightHdr").getAsInt());
+		}
+		if (root.has("hardwareDecode")) {
+			config.hardwareDecode = root.get("hardwareDecode").getAsBoolean();
+		}
+		if (root.has("videoGlFinish")) {
+			config.videoGlFinish = root.get("videoGlFinish").getAsBoolean();
+		}
+		if (root.has("ffmpegPath")) {
+			config.setFfmpegPath(root.get("ffmpegPath").getAsString());
+		}
+		if (version < 8 && !config.rayTracingEnabled) {
+			// v7 shipped rayTracingEnabled with a false default; treat that as
+			// "not chosen yet" and switch to the new default once. A user who
+			// turns it off later stays off (version is already 8).
+			config.rayTracingEnabled = true;
+		}
+	}
 	private static Integer readScreenMaxSizeOverride() {
 		Integer value = readIntProperty(SCREEN_MAX_SIZE_PROPERTY);
 		if (value == null) {

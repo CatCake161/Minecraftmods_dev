@@ -8,7 +8,8 @@ import com.example.cinema.client.media.audio.ir.IrAcousticSnapshot;
 import com.example.cinema.client.media.audio.ir.LoopbackIrEngine;
 import com.example.cinema.client.media.audio.playback.CinemaAudioEngine;
 import com.example.cinema.client.media.audio.acoustics.scene.AcousticScene;
-import com.example.cinema.client.media.audio.acoustics.scene.RoomAcousticSnapshot;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneAnalysis;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneTruth;
 import com.example.cinema.client.media.audio.rir.ArdBoxPlan;
 import com.example.cinema.client.media.audio.rir.ArdBoxSceneBuilder;
 import com.example.cinema.client.media.audio.rir.ArdMultiBoxWaveRirSolver;
@@ -41,7 +42,7 @@ import java.util.Locale;
  * </pre>
  *
  * <p>The toggle only replaces the direct per-speaker FIR. Reflections and the
- * late bus keep using the legacy path until R2.
+ * late bus are controlled independently; late RIR is enabled by default.
  */
 public final class ClientRirCommand {
 	private ClientRirCommand() {
@@ -166,7 +167,7 @@ public final class ClientRirCommand {
 		source.sendFeedback(Component.literal(String.format(Locale.ROOT,
 			"§6cinema_rir§7: §f%s§7; switches on the next audio block "
 				+ "(may click; pause for a clean A/B). "
-				+ "Reflections/late bus stay on the legacy path.",
+				+ "Reflections/late bus settings are independent.",
 			enabled ? "ENABLED" : "OFF (legacy)")));
 		return 1;
 	}
@@ -314,15 +315,16 @@ public final class ClientRirCommand {
 				"cinema_rir low ard: no active receiver"));
 			return 0;
 		}
-		RoomAcousticSnapshot scene = AcousticScene.snapshot();
+		AcousticSceneTruth scene = AcousticScene.truth();
+		AcousticSceneAnalysis room = scene == null ? null : scene.analysis();
 		List<Vec3> sources = playback.directSourcePositions();
-		if (scene == null || sources.isEmpty()) {
+		if (scene == null || room == null || !room.valid() || sources.isEmpty()) {
 			source.sendError(Component.literal(
 				"cinema_rir low ard: no room/speakers"));
 			return 0;
 		}
 		ArdBoxPlan plan = ArdBoxSceneBuilder.build(
-			Minecraft.getInstance().level, scene.room(),
+			Minecraft.getInstance().level, room,
 			scene.listener().eye(), ArdWaveRirSolver.DEFAULT_FC_HZ);
 		int boxCount = plan == null ? 1 : plan.boxCount();
 		RirRequest request = new RirRequest(null, scene,

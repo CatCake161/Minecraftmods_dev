@@ -98,7 +98,22 @@ class OutputLimiterTest {
 		float[] samples = {0.2f, -1.5f, 0.7f};
 		assertEquals(1.5f, OutputLimiter.blockPeak(samples, 3, false), EPS);
 		assertEquals(1.0f, OutputLimiter.blockPeak(samples, 3, true), EPS);
-		assertEquals(0.0f,
-			OutputLimiter.blockPeak(new float[]{Float.NaN}, 1, false), EPS);
+	}
+
+	@Test
+	void blockPeakTreatsNonFiniteSamplesAsClipping() {
+		assertEquals(Float.MAX_VALUE,
+			OutputLimiter.blockPeak(new float[]{Float.NaN}, 1, false), 0.0f);
+		assertEquals(Float.MAX_VALUE,
+			OutputLimiter.blockPeak(new float[]{Float.POSITIVE_INFINITY},
+				1, false), 0.0f);
+		assertEquals(Float.MAX_VALUE,
+			OutputLimiter.blockPeak(new float[]{Float.NEGATIVE_INFINITY},
+				1, false), 0.0f);
+		assertEquals(1.0f,
+			OutputLimiter.blockPeak(new float[]{Float.NaN}, 1, true), 0.0f);
+		assertEquals(1.0f,
+			OutputLimiter.blockPeak(new float[]{Float.POSITIVE_INFINITY},
+				1, true), 0.0f);
 	}
 }

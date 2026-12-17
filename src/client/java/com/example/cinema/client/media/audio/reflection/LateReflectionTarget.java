@@ -1,6 +1,6 @@
 package com.example.cinema.client.media.audio.reflection;
 
-import com.example.cinema.client.media.audio.acoustics.room.AcousticRoom;
+import com.example.cinema.client.media.audio.acoustics.truth.AcousticSceneAnalysis;
 
 import java.util.List;
 
@@ -74,7 +74,7 @@ public final class LateReflectionTarget {
 	private LateReflectionTarget() {
 	}
 
-	public static Result compute(AcousticRoom room, List<Source> sources) {
+	public static Result compute(AcousticSceneAnalysis room, List<Source> sources) {
 		double roomConstant = roomConstant(room);
 		if (!Double.isFinite(roomConstant) || roomConstant <= 0.0) {
 			return new Result(roomConstant, Double.NaN, FALLBACK_TARGET_DB,
@@ -147,7 +147,7 @@ public final class LateReflectionTarget {
 	 * when available, otherwise the box surface. Returns NaN when the room data
 	 * cannot support a meaningful value.
 	 */
-	public static double roomConstant(AcousticRoom room) {
+	public static double roomConstant(AcousticSceneAnalysis room) {
 		if (room == null) {
 			return Double.NaN;
 		}

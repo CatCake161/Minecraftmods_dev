@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class LoopbackIrEngineTest {
 	private static final double EPS = 1.0e-12;
@@ -26,12 +27,44 @@ class LoopbackIrEngineTest {
 		assertEquals(full.lowRms(), muted.lowRms(), EPS);
 	}
 
+	@Test
+	void offlineDelayAndCaptureIncludeEventsBeyondLiveHistory() throws Exception {
+		int eightSeconds = 8 * LoopbackIrEngine.SAMPLE_RATE;
+		IrAcousticSnapshot snapshot = snapshot(1.0f, false, false,
+			eightSeconds);
+		assertEquals(8.0, LoopbackIrEngine.maxDelaySeconds(snapshot),
+			1.0e-12);
+		int sweepFrames = LoopbackIrEngine.SAMPLE_RATE;
+		int expected = sweepFrames + eightSeconds
+			+ (int) Math.ceil(LoopbackIrEngine.TAIL_SECONDS
+				* LoopbackIrEngine.SAMPLE_RATE)
+			+ LoopbackIrEngine.BLOCK_FRAMES;
+		assertEquals(expected,
+			LoopbackIrEngine.captureFramesFor(sweepFrames, 8.0));
+		assertThrows(LoopbackIrEngine.UnavailableException.class,
+			() -> LoopbackIrEngine.captureFramesFor(sweepFrames,
+				Double.MAX_VALUE));
+		assertThrows(LoopbackIrEngine.UnavailableException.class,
+			() -> LoopbackIrEngine.captureFramesFor(sweepFrames,
+				Double.NaN));
+		assertThrows(LoopbackIrEngine.UnavailableException.class,
+			() -> LoopbackIrEngine.captureFramesFor(sweepFrames, -1.0));
+	}
+
 	private static IrAcousticSnapshot snapshot(float masterGain, boolean muted,
 											   boolean limiter) {
-		float[] low = new float[48_000];
+		return snapshot(masterGain, muted, limiter, 48_000);
+	}
+
+	private static IrAcousticSnapshot snapshot(float masterGain, boolean muted,
+											   boolean limiter,
+											   int lowFrames) {
+		float[] low = new float[lowFrames];
 		low[0] = 1.0f;
-		SpatialRir lowRir = new SpatialRir(48_000, 1,
-			new float[][]{low}, 0.0, 1.0, 0L, 0L, "test-low");
+		SpatialRir lowRir = new SpatialRir(LoopbackIrEngine.SAMPLE_RATE, 1,
+			new float[][]{low}, 0.0, lowFrames
+				/ (double) LoopbackIrEngine.SAMPLE_RATE,
+			0L, 0L, "test-low");
 		return new IrAcousticSnapshot(
 			new int[]{0},
 			new float[][]{{0.0f, 0.0f, -1.0f}},
